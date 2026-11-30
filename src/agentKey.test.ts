@@ -55,6 +55,7 @@ const fakeStores = (
     const refused = refuse(call);
     if (refused) return refused;
     if (command === "/bin/launchctl") return ok("Aqua\n");
+    if (command === "/usr/bin/osascript") return ok("unlocked\n");
     if (command === "busctl") return ok("b false\n");
     if (command === "/usr/bin/security") return security(args, input);
     if (command === "secret-tool") return secretTool(args, input);
@@ -65,7 +66,6 @@ const fakeStores = (
   const security = (args: string[], input: string) => {
     const [verb, ...rest] = args[0] === "-i" ? input.trim().split(" ") : args;
     const id = `${flag(rest, "-s")}/${flag(rest, "-a")}`;
-    if (verb === "show-keychain-info") return ok();
     if (verb === "add-generic-password") {
       items.set(id, flag(rest, "-w") ?? "");
       return ok();
@@ -297,12 +297,10 @@ describe("a new key stays in the file where the store won't open on later starts
     expect(await keptIn("keychain", { HOME: spaced })).toBe("file");
   });
 
-  test("macOS: a login keychain that won't show its settings", async () => {
-    const refuseInfo = (call: Call) =>
-      call.args[0] === "show-keychain-info"
-        ? { code: 36, stdout: "", stderr: "User interaction is not allowed." }
-        : undefined;
-    expect(await keptIn("keychain", DESKTOP, refuseInfo)).toBe("file");
+  test("macOS: a locked login keychain, asked only for its lock state", async () => {
+    const locked = (call: Call) =>
+      call.command === "/usr/bin/osascript" ? ok("locked\n") : undefined;
+    expect(await keptIn("keychain", DESKTOP, locked)).toBe("file");
   });
 
   test("macOS: every security call names the login keychain, and the record keeps it", async () => {
@@ -402,9 +400,13 @@ describe("a stored key that won't open tells the user the fix", () => {
     });
 
   test("a locked keychain: start from the desktop or unlock it", async () => {
-    const message = await refusal(
-      "keychain",
-      exit(36, "User interaction is not allowed."),
+    // security would ask the user to unlock it in a dialog: never called
+    const message = await refusal("keychain", (call) =>
+      call.command === "/usr/bin/osascript"
+        ? ok("locked\n")
+        : call.command === "/usr/bin/security"
+          ? exit(99, "would show a dialog")()
+          : undefined,
     );
     expect(message).toContain("locked");
     expect(message).toContain(
@@ -413,7 +415,9 @@ describe("a stored key that won't open tells the user the fix", () => {
   });
 
   test("a deleted keychain item: connect again", async () => {
-    expect(await refusal("keychain", exit(44))).toContain("new code");
+    const missing = (call: Call) =>
+      call.args[0] === "find-generic-password" ? exit(44)() : undefined;
+    expect(await refusal("keychain", missing)).toContain("new code");
   });
 
   test("a locked keyring: log in to the desktop", async () => {

@@ -149,6 +149,11 @@ const exists = (path: string) =>
     () => false,
   );
 
+const OSASCRIPT = "/usr/bin/osascript";
+// SecKeychainGetStatus only reads the lock state: unlike every `security`
+// command, it never asks the user to unlock anything
+const KEYCHAIN_STATUS = `ObjC.import("Security"); function run(argv) { const keychain = Ref(); if ($.SecKeychainOpen(argv[0], keychain) !== 0) return "unknown"; const status = Ref(); if ($.SecKeychainGetStatus(keychain[0], status) !== 0) return "unknown"; return status[0] & 1 ? "unlocked" : "locked"; }`;
+
 const keychain = ({ run, service, env }: KeyStore): Vault => {
   // `security` finds the login keychain under HOME; with none there (a
   // sandboxed host, a harness's own HOME) it asks the user in a dialog, so
@@ -159,6 +164,13 @@ const keychain = ({ run, service, env }: KeyStore): Vault => {
     "Keychains",
     "login.keychain-db",
   );
+  // `security` asks the user to unlock a locked keychain in a dialog, so it
+  // only ever touches an unlocked one
+  const unlocked = async (file: string) =>
+    (await exists(file)) &&
+    (
+      await run(OSASCRIPT, ["-l", "JavaScript", "-e", KEYCHAIN_STATUS, file])
+    ).stdout.trim() === "unlocked";
   return {
     // The login keychain opens without asking only in the desktop session of
     // a logged-in user ("Aqua"); over SSH or from a daemon started before
@@ -169,7 +181,7 @@ const keychain = ({ run, service, env }: KeyStore): Vault => {
       !/[\s"']/.test(loginKeychain) &&
       (await exists(loginKeychain)) &&
       (await run(LAUNCHCTL, ["managername"])).stdout.trim() === "Aqua" &&
-      (await run(SECURITY, ["show-keychain-info", loginKeychain])).code === 0,
+      (await unlocked(loginKeychain)),
     seal: async (address, privateKey) => {
       // `security -i` reads the command from stdin, so the key never shows in
       // the process list; an item `security` made, it reads again silently
@@ -185,6 +197,11 @@ const keychain = ({ run, service, env }: KeyStore): Vault => {
       if (!(await exists(file))) {
         throw new KeyStoreRefused(
           `The keychain that holds this agent's key, ${file}, isn't there for this agent: it runs as another user, with another home folder, or in a sandbox that hides it. Run the agent as the macOS user that connected it, without a sandbox or HOME of its own.`,
+        );
+      }
+      if (!(await unlocked(file))) {
+        throw new KeyStoreRefused(
+          `The macOS keychain that holds this agent's key, ${file}, is locked. It locks over SSH, when the agent starts before you log in to this Mac, and on sleep or after a while if Keychain Access is set to. Start the agent from your logged-in desktop session, or unlock the keychain first in the same shell: security unlock-keychain ${file}`,
         );
       }
       const outcome = await run(SECURITY, [
@@ -203,10 +220,11 @@ const keychain = ({ run, service, env }: KeyStore): Vault => {
         );
       }
       throw new KeyStoreRefused(
-        `The macOS login keychain that holds this agent's key is locked (${failed("security", outcome).message}). It is locked over SSH and when the agent starts before you log in to this Mac. Start the agent from your logged-in desktop session, or unlock the keychain first in the same shell: security unlock-keychain ${file}`,
+        `The macOS keychain didn't give back this agent's key (${failed("security", outcome).message}). Start the agent from your logged-in desktop session, or unlock the keychain first in the same shell: security unlock-keychain ${file}`,
       );
     },
     forget: async ({ address, keychain: file = loginKeychain }) => {
+      if (!(await unlocked(file))) return;
       await run(SECURITY, [
         "delete-generic-password",
         "-s",

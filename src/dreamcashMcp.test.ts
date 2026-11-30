@@ -658,9 +658,7 @@ describe("the MCP an agent talks to", () => {
         },
       },
     });
-    expect(calls.every(([verb]) => verb === "find-generic-password")).toBe(
-      true,
-    );
+    expect(calls.flat()).not.toContain("add-generic-password");
     expect(await readFile(file, "utf8")).toBe(record);
     expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
   });
