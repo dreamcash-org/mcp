@@ -1,0 +1,137 @@
+# Pull requests: types and tests, then the agent key in each OS's real
+# password store (macOS keychain, Windows DPAPI, Linux secret-tool) with
+# throwaway keys, and what 0.3.4 does when it meets a key kept there.
+name: Checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck && bun run test
+
+  stores:
+    name: Real stores (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      # the oldest Node the package supports
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - run: bun install --frozen-lockfile
+      - name: Build the check for Node
+        run: bun build scripts/store-check.ts --target=node --outfile=store-check.mjs
+
+      # a login keychain of the job's own, in a HOME of its own: the
+      # runner's keychains are never touched
+      - name: "macOS: a keychain of the job's own"
+        if: runner.os == 'macOS'
+        run: |
+          home="$RUNNER_TEMP/home"
+          keychain="$home/Library/Keychains/login.keychain-db"
+          mkdir -p "$home/Library/Keychains" "$RUNNER_TEMP/empty" "$RUNNER_TEMP/kept"
+          security create-keychain -p ci "$keychain"
+          security unlock-keychain -p ci "$keychain"
+          security set-keychain-settings "$keychain"
+          echo "CHECK_HOME=$home" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - name: "macOS: the keychain"
+        if: runner.os == 'macOS'
+        run: HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs seal store
+      - name: "macOS: no login keychain under HOME: the file, no dialog"
+        if: runner.os == 'macOS'
+        run: HOME="$RUNNER_TEMP/empty" ASSUME_DESKTOP=1 node store-check.mjs seal file
+      - name: "macOS: outside the desktop session: the file"
+        if: runner.os == 'macOS'
+        run: |
+          echo "launchctl managername: $(launchctl managername)"
+          if [ "$(launchctl managername)" != "Aqua" ]; then
+            HOME="$CHECK_HOME" node store-check.mjs seal file
+          fi
+      - name: "macOS: a locked keychain: new keys go to the file, a kept key says how to unlock"
+        if: runner.os == 'macOS'
+        run: |
+          kept="$RUNNER_TEMP/kept/agent-key.json"
+          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs keep "$kept"
+          security lock-keychain "$KEYCHAIN"
+          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs refuse "$kept"
+          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs seal file
+          security unlock-keychain -p ci "$KEYCHAIN"
+          test "$(HOME="$CHECK_HOME" node store-check.mjs read "$kept")" != none
+      - name: "macOS: clean up"
+        if: always() && runner.os == 'macOS'
+        run: |
+          security unlock-keychain -p ci "$KEYCHAIN" || true
+          HOME="$CHECK_HOME" node store-check.mjs clean "$KEYCHAIN" || true
+          security delete-keychain "$KEYCHAIN" || true
+
+      - name: "Windows: DPAPI"
+        if: runner.os == 'Windows'
+        run: node store-check.mjs seal store
+
+      - name: "Linux: secret-tool and gnome-keyring"
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring libsecret-tools dbus-x11 >/dev/null
+          mkdir -p "$RUNNER_TEMP/kept"
+      - name: "Linux: an unlocked keyring in a desktop session: the keyring"
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- bash -c '
+            set -e
+            printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            DISPLAY=:99 node store-check.mjs seal store
+            DISPLAY=:99 node store-check.mjs keep "$RUNNER_TEMP/kept/agent-key.json"
+            echo "headless (no desktop session), keyring unlocked: the file"
+            node store-check.mjs seal file
+          '
+      - name: "Linux: no usable keyring: the file, and a kept key says how to fix it"
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- bash -c '
+            set -e
+            DISPLAY=:99 node store-check.mjs seal file
+            DISPLAY=:99 node store-check.mjs refuse "$RUNNER_TEMP/kept/agent-key.json"
+          '
+          echo "no D-Bus session: the file"
+          env -u DBUS_SESSION_BUS_ADDRESS node store-check.mjs seal file
+      - name: "Linux: the next desktop session reads the kept key"
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- bash -c '
+            set -e
+            printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            address="$(DISPLAY=:99 node store-check.mjs read "$RUNNER_TEMP/kept/agent-key.json")"
+            echo "read $address"
+            test "$address" != none
+            node store-check.mjs clean
+          '

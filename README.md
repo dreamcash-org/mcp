@@ -100,17 +100,25 @@ isn't found, use its full path, which `which npx` prints in your terminal
 - **Dreamcash holds no key that can trade for you.** Everything you approve is
   signed in the Dreamcash app, which shows exactly what you sign. Read it
   before you approve: an agent can be wrong, or be misled by what it reads.
-- **The agent's key stays on its machine.** The first time it connects, this
-  server makes a key and keeps it in your system's password store: the login
+- **The agent's key stays on its machine.** When it connects, this server
+  makes a key and keeps it in your system's password store: the login
   keychain on macOS, encrypted with your Windows login (DPAPI) on Windows, the
-  keyring (`secret-tool`) on a Linux desktop. Where there is none (servers,
-  containers, cloud computers), or when `DREAMCASH_AGENT_KEY_FILE` is set, it
-  keeps the key in a file readable only by your user. Either way
-  `~/.dreamcash/agent-key.json` says where the key is, and a key file from an
-  earlier version moves into the store once the store has proven it holds it.
-  The folder gets a `.gitignore`, so git never commits it.
-  Dreamcash never sees the key. Every call the agent makes is signed with it,
-  so whoever holds it can read your account and ask for trades as this agent.
+  keyring (`secret-tool`) on a Linux desktop. It uses a store only when that
+  store will open again on later starts without asking you: on macOS and Linux
+  that means the agent runs in your logged-in desktop session, not over SSH,
+  as a background service or under another home folder. Everywhere else
+  (servers, containers, cloud computers, a Raspberry Pi service), or when
+  `DREAMCASH_AGENT_KEY_FILE` is set, the key goes in a file readable only by
+  your user. Either way `~/.dreamcash/agent-key.json` says where the key is. A
+  key file saved by an earlier version stays as it is and keeps working; only
+  keys made from 0.3.5 on go to the store. The folder gets a `.gitignore`, so
+  git never commits it. Dreamcash never sees the key. Every call the agent
+  makes is signed with it, so whoever holds it can read your account and ask
+  for trades as this agent.
+- **Older versions on the same machine** (e.g. another agent that `npx` still
+  runs at 0.3.4) can't read a key kept in the password store: they answer
+  `key_unreadable` and change nothing. Update them with
+  `npx -y @dreamcash-org/mcp@latest`.
 - **What the password store protects against.** Accidental and untargeted
   reads: a backup or dotfile sync, an agent reading through its home folder,
   a sweep for secret files. It does **not** stop a program running as your
@@ -143,7 +151,7 @@ isn't found, use its full path, which `which npx` prints in your terminal
 | --- | --- |
 | `dreamcash_unreachable` | Check the machine is online; try again in a minute. |
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
-| `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, that store must be unlocked: over SSH the login keychain is often locked (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
+| `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, `tell_the_user` says how to open it: usually start the agent from your logged-in desktop session (the store is locked over SSH and before you log in), or on macOS unlock the keychain first (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
 | No Dreamcash tools after connecting | Restart the agent or reload its MCP servers: some clients don't notice new tools by themselves. |
 | `code_invalid` | The code expired or was used: read the one the app shows now (Settings › Connected AI) and give it to the agent. |
 | `update_required` | Run the server as `npx -y @dreamcash-org/mcp@latest` once (npx may keep using a version it already downloaded), then restart the agent. |

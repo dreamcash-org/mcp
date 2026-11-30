@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -16,6 +16,7 @@ import {
   adoptPendingKey,
   type CommandOutcome,
   type KeyStore,
+  KeyStoreRefused,
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
@@ -53,6 +54,8 @@ const fakeStores = (
     calls.push(call);
     const refused = refuse(call);
     if (refused) return refused;
+    if (command === "/bin/launchctl") return ok("Aqua\n");
+    if (command === "busctl") return ok("b false\n");
     if (command === "/usr/bin/security") return security(args, input);
     if (command === "secret-tool") return secretTool(args, input);
     if (command.endsWith("powershell.exe")) return powershell(args, input);
@@ -62,6 +65,7 @@ const fakeStores = (
   const security = (args: string[], input: string) => {
     const [verb, ...rest] = args[0] === "-i" ? input.trim().split(" ") : args;
     const id = `${flag(rest, "-s")}/${flag(rest, "-a")}`;
+    if (verb === "show-keychain-info") return ok();
     if (verb === "add-generic-password") {
       items.set(id, flag(rest, "-w") ?? "");
       return ok();
@@ -92,11 +96,25 @@ const fakeStores = (
   return { items, calls, run };
 };
 
+// a desktop session, where every store lasts
+// a home folder with a login keychain file, as macOS keeps it
+const FAKE_HOME = await mkdtemp(join(tmpdir(), "dreamcash-home-"));
+await mkdir(join(FAKE_HOME, "Library", "Keychains"), { recursive: true });
+await writeFile(
+  join(FAKE_HOME, "Library", "Keychains", "login.keychain-db"),
+  "",
+);
+afterAll(() => rm(FAKE_HOME, { recursive: true }));
+const DESKTOP = {
+  HOME: FAKE_HOME,
+  DISPLAY: ":0",
+  DBUS_SESSION_BUS_ADDRESS: "unix:path=/b",
+};
 const storeOf = (
   sealWith: VaultName,
   run: RunCommand,
-  service = "dreamcash-mcp",
-): KeyStore => ({ sealWith, service, run });
+  env: NodeJS.ProcessEnv = DESKTOP,
+): KeyStore => ({ sealWith, service: "dreamcash-mcp", run, env });
 
 const plainKeyFile = async (file: string) => {
   const privateKey = generatePrivateKey();
@@ -138,48 +156,33 @@ describe.each(VAULTS)("a key kept in %s", (vault) => {
       created.address,
     );
     // the key went to the store on stdin, and no argument ever named it
-    const [privateKey] = stores.calls[0].input.match(/0x[0-9a-f]{64}/) ?? [""];
+    const inputs = stores.calls.map((call) => call.input).join(" ");
+    const [privateKey] = inputs.match(/0x[0-9a-f]{64}/) ?? [""];
+    expect(record.note).toContain("0.3.5 or newer");
     expect(privateKeyToAccount(privateKey as `0x${string}`).address).toBe(
       created.address,
     );
     argsNeverCarry(stores.calls, privateKey);
   });
 
-  test("moves out of a plain key file, proven by reading it back", async () => {
+  test("leaves a plain key file from an earlier version exactly as it is", async () => {
     const file = await keyFile();
     const plain = await plainKeyFile(file);
     const stores = fakeStores();
     const store = storeOf(vault, stores.run);
-
     expect((await storedAgentAccount(file, store))?.address).toBe(
       plain.address,
     );
-    const record = await recordIn(file);
-    expect(record).toMatchObject({ address: plain.address, store: vault });
-    expect(JSON.stringify(record)).not.toContain(plain.privateKey.slice(2));
     expect((await storedAgentAccount(file, store))?.address).toBe(
       plain.address,
     );
-    argsNeverCarry(stores.calls, plain.privateKey);
-  });
-
-  test("stays in its plain file when the store refuses it", async () => {
-    const file = await keyFile();
-    const plain = await plainKeyFile(file);
-    const stores = fakeStores(() => ({
-      code: 36,
-      stdout: "",
-      stderr: "User interaction is not allowed.",
-    }));
-    expect(
-      (await storedAgentAccount(file, storeOf(vault, stores.run)))?.address,
-    ).toBe(plain.address);
     expect(await readFile(file, "utf8")).toBe(plain.text);
+    expect(stores.calls).toEqual([]);
+    expect(stores.items.size).toBe(0);
   });
 
-  test("stays in its plain file when the store gives back another key", async () => {
+  test("keeps a new key the store gives back wrong in the file, and drops the store's copy", async () => {
     const file = await keyFile();
-    const plain = await plainKeyFile(file);
     const other = generatePrivateKey();
     const stores = fakeStores(({ command, args }) => {
       const reading =
@@ -187,13 +190,14 @@ describe.each(VAULTS)("a key kept in %s", (vault) => {
         args.includes("lookup") ||
         (command.endsWith("powershell.exe") &&
           args.at(-1)?.includes("::Unprotect("));
-      if (!reading) return undefined;
-      return ok(other);
+      return reading ? ok(other) : undefined;
     });
-    expect(
-      (await storedAgentAccount(file, storeOf(vault, stores.run)))?.address,
-    ).toBe(plain.address);
-    expect(await readFile(file, "utf8")).toBe(plain.text);
+    const created = await newAgentAccount(file, storeOf(vault, stores.run));
+    expect(await recordIn(file)).toMatchObject({
+      address: created.address,
+      privateKey: expect.any(String),
+    });
+    expect(stores.items.size).toBe(0);
   });
 
   test("that the store can't give back is unreadable, and never makes a new key", async () => {
@@ -253,6 +257,187 @@ describe.each(VAULTS)("a key kept in %s", (vault) => {
     if (vault !== "dpapi") {
       expect(kept).toEqual([`dreamcash-mcp/${pending.address}`]);
     }
+  });
+});
+
+describe("a new key stays in the file where the store won't open on later starts", () => {
+  const keptIn = async (
+    vault: VaultName,
+    env: NodeJS.ProcessEnv,
+    answer: (call: Call) => CommandOutcome | undefined = () => undefined,
+  ) => {
+    const file = await keyFile();
+    const stores = fakeStores(answer);
+    await newAgentAccount(file, storeOf(vault, stores.run, env));
+    const inFile = Boolean((await recordIn(file)).privateKey);
+    expect(stores.items.size).toBe(inFile ? 0 : 1);
+    return inFile ? "file" : "store";
+  };
+  const SSH = { SSH_CONNECTION: "10.0.0.2 52000 10.0.0.1 22" };
+  const managedBy = (session: string) => (call: Call) =>
+    call.command === "/bin/launchctl" ? ok(`${session}\n`) : undefined;
+
+  test("macOS: no login keychain under HOME, never asking security to store anywhere", async () => {
+    // with no keychain to store in, security asks the user in a dialog
+    const emptyHome = dirname(await keyFile());
+    const stores = fakeStores();
+    const file = join(emptyHome, ".dreamcash", "agent-key.json");
+    await newAgentAccount(
+      file,
+      storeOf("keychain", stores.run, { HOME: emptyHome }),
+    );
+    expect((await recordIn(file)).privateKey).toBeDefined();
+    expect(stores.calls).toEqual([]);
+    const spaced = join(emptyHome, "John Smith");
+    await mkdir(join(spaced, "Library", "Keychains"), { recursive: true });
+    await writeFile(
+      join(spaced, "Library", "Keychains", "login.keychain-db"),
+      "",
+    );
+    expect(await keptIn("keychain", { HOME: spaced })).toBe("file");
+  });
+
+  test("macOS: a login keychain that won't show its settings", async () => {
+    const refuseInfo = (call: Call) =>
+      call.args[0] === "show-keychain-info"
+        ? { code: 36, stdout: "", stderr: "User interaction is not allowed." }
+        : undefined;
+    expect(await keptIn("keychain", DESKTOP, refuseInfo)).toBe("file");
+  });
+
+  test("macOS: every security call names the login keychain, and the record keeps it", async () => {
+    const file = await keyFile();
+    const stores = fakeStores();
+    const loginKeychain = join(
+      FAKE_HOME,
+      "Library",
+      "Keychains",
+      "login.keychain-db",
+    );
+    const created = await newAgentAccount(
+      file,
+      storeOf("keychain", stores.run),
+    );
+    expect(await recordIn(file)).toMatchObject({ keychain: loginKeychain });
+    await storedAgentAccount(file, storeOf("keychain", stores.run));
+    const security = stores.calls.filter(
+      (call) => call.command === "/usr/bin/security",
+    );
+    expect(security.length).toBeGreaterThan(2);
+    for (const { args, input } of security) {
+      expect(`${args.join(" ")} ${input}`.trim()).toEndWith(loginKeychain);
+    }
+    // a keychain that's gone for this agent (another HOME, a sandbox)
+    await rm(loginKeychain);
+    const error = await storedAgentAccount(
+      file,
+      storeOf("keychain", stores.run),
+    ).catch((caught: unknown) => caught);
+    expect(((error as KeyUnreadable).cause as Error).message).toContain(
+      "isn't there for this agent",
+    );
+    await writeFile(loginKeychain, "");
+    expect(created.address).toBeDefined();
+  });
+
+  test("macOS: over SSH, or outside the logged-in desktop session", async () => {
+    expect(await keptIn("keychain", { ...DESKTOP, ...SSH })).toBe("file");
+    expect(
+      await keptIn("keychain", { HOME: FAKE_HOME }, managedBy("Background")),
+    ).toBe("file");
+    expect(
+      await keptIn("keychain", { HOME: FAKE_HOME }, managedBy("StandardIO")),
+    ).toBe("file");
+    expect(
+      await keptIn("keychain", { HOME: FAKE_HOME }, managedBy("System")),
+    ).toBe("file");
+  });
+
+  test("Linux: over SSH, without a desktop session, or with the keyring locked or absent", async () => {
+    const bus = { DBUS_SESSION_BUS_ADDRESS: "unix:path=/b" };
+    expect(await keptIn("secret-service", { ...DESKTOP, ...SSH })).toBe("file");
+    // a headless service, e.g. a systemd user service on a Raspberry Pi
+    expect(await keptIn("secret-service", bus)).toBe("file");
+    const keyring = (answer: CommandOutcome) => (call: Call) =>
+      call.command === "busctl" ? answer : undefined;
+    expect(
+      await keptIn("secret-service", DESKTOP, keyring(ok("b true\n"))),
+    ).toBe("file");
+    expect(
+      await keptIn(
+        "secret-service",
+        DESKTOP,
+        keyring({ code: 1, stdout: "", stderr: "Unknown object" }),
+      ),
+    ).toBe("file");
+    expect(
+      await keptIn("secret-service", { ...bus, XDG_SESSION_TYPE: "wayland" }),
+    ).toBe("store");
+  });
+});
+
+describe("a stored key that won't open tells the user the fix", () => {
+  const refusal = async (
+    vault: VaultName,
+    answer: (call: Call) => CommandOutcome | undefined,
+  ) => {
+    const file = await keyFile();
+    const stores = fakeStores();
+    await newAgentAccount(file, storeOf(vault, stores.run));
+    const error = await storedAgentAccount(
+      file,
+      storeOf(vault, fakeStores(answer).run),
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(KeyUnreadable);
+    const { cause } = error as KeyUnreadable;
+    expect(cause).toBeInstanceOf(KeyStoreRefused);
+    return (cause as Error).message;
+  };
+  const exit =
+    (code: number, stderr = "") =>
+    () => ({
+      code,
+      stdout: "",
+      stderr,
+    });
+
+  test("a locked keychain: start from the desktop or unlock it", async () => {
+    const message = await refusal(
+      "keychain",
+      exit(36, "User interaction is not allowed."),
+    );
+    expect(message).toContain("locked");
+    expect(message).toContain(
+      `security unlock-keychain ${join(FAKE_HOME, "Library", "Keychains", "login.keychain-db")}`,
+    );
+  });
+
+  test("a deleted keychain item: connect again", async () => {
+    expect(await refusal("keychain", exit(44))).toContain("new code");
+  });
+
+  test("a locked keyring: log in to the desktop", async () => {
+    expect(await refusal("secret-service", exit(1))).toContain(
+      "log in to this machine's desktop",
+    );
+  });
+
+  test("DPAPI: run as the Windows user that saved it", async () => {
+    expect(await refusal("dpapi", exit(1, "Key not valid"))).toContain(
+      "Windows user that saved it",
+    );
+  });
+
+  test("a store this version doesn't know: update", async () => {
+    const file = await keyFile();
+    await mkdir(dirname(file), { recursive: true });
+    const { address } = privateKeyToAccount(generatePrivateKey());
+    await writeFile(file, JSON.stringify({ address, store: "tpm" }));
+    const error = await storedAgentAccount(file).catch((caught) => caught);
+    expect((error as KeyUnreadable).cause).toBeInstanceOf(KeyStoreRefused);
+    expect(((error as KeyUnreadable).cause as Error).message).toContain(
+      "@latest",
+    );
   });
 });
 

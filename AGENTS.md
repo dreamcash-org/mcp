@@ -15,6 +15,12 @@ bun run test
 bun run build    # dist/dreamcash-mcp.js, one file, with dist/THIRD_PARTY_LICENSES.md
 ```
 
+Pull requests also run `.github/workflows/stores.yml`: `scripts/store-check.ts`
+puts throwaway keys in the real password store of macOS (a keychain the job
+makes), Windows (DPAPI) and Linux (secret-tool in a D-Bus session), checks
+the cases that must fall back to the file, and runs 0.3.4 against a key kept
+there. It exists only here: the monorepo keeps no macOS CI.
+
 ## Releasing
 
 Raise `version` in `package.json` and merge to main, then Actions →

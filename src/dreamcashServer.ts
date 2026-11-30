@@ -24,6 +24,7 @@ import {
 import {
   adoptPendingKey,
   type KeyStore,
+  KeyStoreRefused,
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
@@ -136,7 +137,10 @@ const keyUnreadable = ({ file, cause }: KeyUnreadable): AgentGuidance => ({
   what_happened: "Couldn't read this agent's key.",
   what_to_do:
     "Tell the user; nothing works until the key can be read. Don't pair again: the key the user approved is still there.",
-  tell_the_user: `Dreamcash MCP couldn't read its key (${messageOf(cause)}). Make ${file}, and the keychain or keyring it names if any, readable by the user your agent runs as (unlock it if it's locked), check ${file} still holds what Dreamcash MCP saved there, then restart your agent.`,
+  tell_the_user:
+    cause instanceof KeyStoreRefused
+      ? `Dreamcash MCP couldn't read its key. ${cause.message} Then restart your agent.`
+      : `Dreamcash MCP couldn't read its key at ${file} (${messageOf(cause)}). Make it readable by the user your agent runs as, check it still holds what Dreamcash MCP saved there, then restart your agent.`,
   can_retry: "after_user_action",
 });
 

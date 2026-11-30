@@ -622,6 +622,7 @@ describe("the MCP an agent talks to", () => {
     const lockedKeychain: KeyStore = {
       sealWith: "keychain",
       service: "dreamcash-mcp-test",
+      env: {},
       run: async (_command, args, input = "") => {
         calls.push(args[0] === "-i" ? input.split(" ").slice(0, 1) : args);
         return {

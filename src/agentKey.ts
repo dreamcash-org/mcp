@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import {
+  access,
   chmod,
   mkdir,
   readFile,
@@ -48,7 +49,7 @@ export const runCommand: RunCommand = (command, args, input = "") =>
 
 export type VaultName = "keychain" | "secret-service" | "dpapi";
 
-/** A key kept in the file itself, as every key was before the OS stores */
+/** A key kept in the file itself: every key from before 0.3.5, and wherever no store lasts */
 type PlainRecord = { address?: string; privateKey: Hex; createdAt?: string };
 /** A key kept in an OS store; the file only says which store and which key */
 type SealedRecord = {
@@ -56,23 +57,41 @@ type SealedRecord = {
   store: VaultName;
   /** DPAPI's encrypted key, which only this user on this machine can open */
   protected?: string;
+  /** the macOS keychain file that holds the key */
+  keychain?: string;
   createdAt: string;
+  /** for whoever opens the file, e.g. after an older version refused it */
+  note?: string;
 };
 type KeyRecord = PlainRecord | SealedRecord;
 
+// versions before 0.3.5 can't read a sealed record and refuse it without
+// touching it; this says why to anyone who opens the file
+const SEALED_NOTE =
+  "This agent's key is kept in this system's password store. Dreamcash MCP 0.3.5 or newer reads it: run npx -y @dreamcash-org/mcp@latest.";
+
 type Vault = {
+  /**
+   * The store will still open on later starts without anyone at the
+   * machine: a store that opens only now would strand the key.
+   */
+  lasts: () => Promise<boolean>;
   /** Keeps the key; answers what the record needs to find it again */
-  seal: (address: Address, privateKey: Hex) => Promise<{ protected?: string }>;
+  seal: (
+    address: Address,
+    privateKey: Hex,
+  ) => Promise<{ protected?: string; keychain?: string }>;
   open: (record: SealedRecord) => Promise<string>;
   forget: (record: SealedRecord) => Promise<void>;
 };
 
 export type KeyStore = {
-  /** Where new keys go; without one they stay in the key file */
+  /** Where new keys go when it lasts; otherwise they stay in the key file */
   sealWith?: VaultName;
   /** The keychain service / keyring attribute the keys are kept under */
   service: string;
   run: RunCommand;
+  env: NodeJS.ProcessEnv;
 };
 
 const KEY_SERVICE = "dreamcash-mcp";
@@ -81,6 +100,7 @@ const KEY_SERVICE = "dreamcash-mcp";
 export const KEY_FILE_ONLY: KeyStore = {
   service: KEY_SERVICE,
   run: runCommand,
+  env: process.env,
 };
 
 /**
@@ -106,41 +126,67 @@ export const systemKeyStore = ({
     }
     return undefined;
   };
-  return { sealWith: sealWith(), service: KEY_SERVICE, run };
+  return { sealWith: sealWith(), service: KEY_SERVICE, run, env };
 };
 
-const succeeded = (store: string, { code, stderr }: CommandOutcome) => {
-  if (code === 0) return;
-  // the macOS keychain answers errSecInteractionNotAllowed (-25308) when it is
-  // locked and can't ask to be unlocked, e.g. over SSH
-  const hint =
-    store === "the macOS keychain" && code === 36
-      ? " It is locked: unlock it (`security unlock-keychain`) and try again."
-      : "";
-  throw new Error(
-    `${store} refused (exit ${code}): ${stderr.trim() || "no reason given"}.${hint}`,
-  );
-};
+/** A store that won't give back a key it holds; the message is the user's fix */
+export class KeyStoreRefused extends Error {}
+
+const failed = (command: string, { code, stderr }: CommandOutcome) =>
+  new Error(`${command} exited ${code}: ${stderr.trim() || "no reason given"}`);
+
+const overSsh = (env: NodeJS.ProcessEnv) =>
+  Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
 
 const SECURITY = "/usr/bin/security";
+const LAUNCHCTL = "/bin/launchctl";
+// errSecItemNotFound (-25300), as security's exit code
+const KEYCHAIN_ITEM_NOT_FOUND = 44;
 
-const keychain = ({ run, service }: KeyStore): Vault => {
-  const store = "the macOS keychain";
+const exists = (path: string) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+const keychain = ({ run, service, env }: KeyStore): Vault => {
+  // `security` finds the login keychain under HOME; with none there (a
+  // sandboxed host, a harness's own HOME) it asks the user in a dialog, so
+  // every call names the keychain file itself
+  const loginKeychain = join(
+    env.HOME ?? homedir(),
+    "Library",
+    "Keychains",
+    "login.keychain-db",
+  );
   return {
+    // The login keychain opens without asking only in the desktop session of
+    // a logged-in user ("Aqua"); over SSH or from a daemon started before
+    // login it is locked on later starts.
+    lasts: async () =>
+      !overSsh(env) &&
+      // `security -i` splits its command line on spaces
+      !/[\s"']/.test(loginKeychain) &&
+      (await exists(loginKeychain)) &&
+      (await run(LAUNCHCTL, ["managername"])).stdout.trim() === "Aqua" &&
+      (await run(SECURITY, ["show-keychain-info", loginKeychain])).code === 0,
     seal: async (address, privateKey) => {
       // `security -i` reads the command from stdin, so the key never shows in
       // the process list; an item `security` made, it reads again silently
-      succeeded(
-        store,
-        await run(
-          SECURITY,
-          ["-i"],
-          `add-generic-password -U -s ${service} -a ${address} -w ${privateKey}\n`,
-        ),
+      const outcome = await run(
+        SECURITY,
+        ["-i"],
+        `add-generic-password -U -s ${service} -a ${address} -w ${privateKey} ${loginKeychain}\n`,
       );
-      return {};
+      if (outcome.code !== 0) throw failed("security", outcome);
+      return { keychain: loginKeychain };
     },
-    open: async ({ address }) => {
+    open: async ({ address, keychain: file = loginKeychain }) => {
+      if (!(await exists(file))) {
+        throw new KeyStoreRefused(
+          `The keychain that holds this agent's key, ${file}, isn't there for this agent: it runs as another user, with another home folder, or in a sandbox that hides it. Run the agent as the macOS user that connected it, without a sandbox or HOME of its own.`,
+        );
+      }
       const outcome = await run(SECURITY, [
         "find-generic-password",
         "-s",
@@ -148,24 +194,37 @@ const keychain = ({ run, service }: KeyStore): Vault => {
         "-a",
         address,
         "-w",
+        file,
       ]);
-      succeeded(store, outcome);
-      return outcome.stdout.trim();
+      if (outcome.code === 0) return outcome.stdout.trim();
+      if (outcome.code === KEYCHAIN_ITEM_NOT_FOUND) {
+        throw new KeyStoreRefused(
+          `The macOS keychain no longer holds this agent's key (item "${service}", account ${address}): it was deleted, e.g. in Keychain Access. If it's gone for good, connect again with a new code from the Dreamcash app (Settings › Connected AI).`,
+        );
+      }
+      throw new KeyStoreRefused(
+        `The macOS login keychain that holds this agent's key is locked (${failed("security", outcome).message}). It is locked over SSH and when the agent starts before you log in to this Mac. Start the agent from your logged-in desktop session, or unlock the keychain first in the same shell: security unlock-keychain ${file}`,
+      );
     },
-    forget: async ({ address }) => {
+    forget: async ({ address, keychain: file = loginKeychain }) => {
       await run(SECURITY, [
         "delete-generic-password",
         "-s",
         service,
         "-a",
         address,
+        file,
       ]);
     },
   };
 };
 
-const secretService = ({ run, service }: KeyStore): Vault => {
-  const store = "the keyring (secret-tool)";
+const graphicalSession = (env: NodeJS.ProcessEnv) =>
+  Boolean(env.DISPLAY || env.WAYLAND_DISPLAY) ||
+  env.XDG_SESSION_TYPE === "x11" ||
+  env.XDG_SESSION_TYPE === "wayland";
+
+const secretService = ({ run, service, env }: KeyStore): Vault => {
   const attributes = (address: Address) => [
     "service",
     service,
@@ -173,15 +232,28 @@ const secretService = ({ run, service }: KeyStore): Vault => {
     address,
   ];
   return {
+    // The keyring unlocks with the desktop login; over SSH or in a headless
+    // service (a systemd user service on a Raspberry Pi) it stays locked or
+    // isn't running on later starts. Locked now means it would prompt.
+    lasts: async () => {
+      if (overSsh(env) || !graphicalSession(env)) return false;
+      const locked = await run("busctl", [
+        "--user",
+        "get-property",
+        "org.freedesktop.secrets",
+        "/org/freedesktop/secrets/aliases/default",
+        "org.freedesktop.Secret.Collection",
+        "Locked",
+      ]);
+      return locked.code === 0 && locked.stdout.trim() === "b false";
+    },
     seal: async (address, privateKey) => {
-      succeeded(
-        store,
-        await run(
-          "secret-tool",
-          ["store", "--label=Dreamcash MCP agent key", ...attributes(address)],
-          privateKey,
-        ),
+      const outcome = await run(
+        "secret-tool",
+        ["store", "--label=Dreamcash MCP agent key", ...attributes(address)],
+        privateKey,
       );
+      if (outcome.code !== 0) throw failed("secret-tool", outcome);
       return {};
     },
     open: async ({ address }) => {
@@ -189,10 +261,12 @@ const secretService = ({ run, service }: KeyStore): Vault => {
         "lookup",
         ...attributes(address),
       ]);
-      succeeded(store, outcome);
-      // secret-tool answers a missing item with nothing at all
-      if (!outcome.stdout.trim()) throw new Error(`${store} has no such key`);
-      return outcome.stdout.trim();
+      const privateKey = outcome.stdout.trim();
+      if (outcome.code === 0 && privateKey) return privateKey;
+      // secret-tool answers a missing key and a locked keyring alike
+      throw new KeyStoreRefused(
+        `The keyring doesn't give back this agent's key (${failed("secret-tool", outcome).message}). It unlocks when you log in to this machine's desktop, not over SSH or in a background service. Start the agent from your logged-in desktop session. If the key was deleted from the keyring, connect again with a new code from the Dreamcash app (Settings › Connected AI).`,
+      );
     },
     forget: async ({ address }) => {
       await run("secret-tool", ["clear", ...attributes(address)]);
@@ -215,23 +289,29 @@ const UNPROTECT = dpapiScript(
 );
 
 const dpapi = ({ run }: KeyStore): Vault => {
-  const store = "Windows DPAPI (PowerShell)";
   const powershell = async (script: string, input: string) => {
     const outcome = await run(
       POWERSHELL,
       ["-NoProfile", "-NonInteractive", "-Command", script],
       input,
     );
-    succeeded(store, outcome);
+    if (outcome.code !== 0) throw failed("PowerShell", outcome);
     return outcome.stdout.trim();
   };
   return {
+    // DPAPI opens for the same Windows user whenever it runs, logged in or not
+    lasts: async () => true,
     seal: async (_address, privateKey) => ({
       protected: await powershell(PROTECT, privateKey),
     }),
     open: async (record) => {
-      if (!record.protected) throw new Error("it holds no encrypted key");
-      return powershell(UNPROTECT, record.protected);
+      try {
+        return await powershell(UNPROTECT, record.protected ?? "");
+      } catch (error) {
+        throw new KeyStoreRefused(
+          `Windows couldn't decrypt this agent's key (${(error as Error).message}). It opens only for the Windows user that saved it, on this machine: run the agent as that user.`,
+        );
+      }
     },
     forget: async () => {},
   };
@@ -245,7 +325,11 @@ const VAULTS: Record<VaultName, (store: KeyStore) => Vault> = {
 
 const vaultOf = (name: string, store: KeyStore) => {
   const vault = VAULTS[name as VaultName];
-  if (!vault) throw new Error(`it names a store this package doesn't know`);
+  if (!vault) {
+    throw new KeyStoreRefused(
+      "This agent's key was saved by a newer Dreamcash MCP: run npx -y @dreamcash-org/mcp@latest.",
+    );
+  }
   return vault(store);
 };
 
@@ -287,25 +371,35 @@ const keyIn = async (record: KeyRecord, store: KeyStore) => {
   return privateKey;
 };
 
-/** The key kept in the store, proven by reading it back */
+/**
+ * The key kept in the store, proven by reading it back; undefined when this
+ * machine has no store that lasts, or it refused: the key then stays in the file.
+ */
 const sealed = async (
   store: KeyStore,
-  sealWith: VaultName,
   privateKey: Hex,
   createdAt: string,
-): Promise<SealedRecord> => {
-  const vault = vaultOf(sealWith, store);
-  const { address } = privateKeyToAccount(privateKey);
-  const record: SealedRecord = {
-    address,
-    store: sealWith,
-    ...(await vault.seal(address, privateKey)),
-    createdAt,
-  };
-  if (accountFrom(await vault.open(record)).address !== address) {
-    throw new Error(`${sealWith} gave back another key`);
+): Promise<SealedRecord | undefined> => {
+  if (!store.sealWith) return undefined;
+  try {
+    const vault = vaultOf(store.sealWith, store);
+    if (!(await vault.lasts())) return undefined;
+    const { address } = privateKeyToAccount(privateKey);
+    const record: SealedRecord = {
+      address,
+      store: store.sealWith,
+      ...(await vault.seal(address, privateKey)),
+      createdAt,
+      note: SEALED_NOTE,
+    };
+    if (accountFrom(await vault.open(record)).address !== address) {
+      await vault.forget(record);
+      return undefined;
+    }
+    return record;
+  } catch {
+    return undefined;
   }
-  return record;
 };
 
 /**
@@ -345,47 +439,26 @@ const forgetStoredCopy = async (
     .catch(() => {});
 };
 
-// Moves a key out of its plain file into the store; any failure leaves the
-// file as it was, so the key is never lost on the way.
-const moveIntoStore = async (
-  file: string,
-  { privateKey, createdAt }: PlainRecord,
-  store: KeyStore,
-) => {
-  if (!store.sealWith) return;
-  try {
-    const record = await sealed(
-      store,
-      store.sealWith,
-      privateKey,
-      createdAt ?? new Date().toISOString(),
-    );
-    await writeRecord(file, record);
-  } catch {
-    // the plain file still holds the key; it moves on a later start
-  }
-};
-
-/** The agent's saved key; undefined only when there is none */
+/**
+ * The agent's saved key; undefined only when there is none. A key in a
+ * plain file stays there as it is: only new keys go to the OS store.
+ */
 export const storedAgentAccount = async (
   file = defaultKeyFile(),
   store = KEY_FILE_ONLY,
 ): Promise<LocalAccount | undefined> => {
   const record = await readRecord(file);
   if (!record) return undefined;
-  let account: LocalAccount;
   try {
-    account = accountFrom(await keyIn(record, store));
+    return accountFrom(await keyIn(record, store));
   } catch (error) {
     throw new KeyUnreadable(file, error);
   }
-  if (!isSealed(record)) await moveIntoStore(file, record, store);
-  return account;
 };
 
 /**
- * A fresh key, replacing any before it, in the OS store when it takes one
- * (else in the file). HL advises a new API wallet per approval.
+ * A fresh key, replacing any before it, in the OS store when one lasts on
+ * this machine (else in the file). HL advises a new API wallet per approval.
  */
 export const newAgentAccount = async (
   file = defaultKeyFile(),
@@ -394,10 +467,11 @@ export const newAgentAccount = async (
   const privateKey = generatePrivateKey();
   const account = privateKeyToAccount(privateKey);
   const createdAt = new Date().toISOString();
-  const record: KeyRecord = (store.sealWith &&
-    (await sealed(store, store.sealWith, privateKey, createdAt).catch(
-      () => undefined,
-    ))) || { address: account.address, privateKey, createdAt };
+  const record: KeyRecord = (await sealed(store, privateKey, createdAt)) ?? {
+    address: account.address,
+    privateKey,
+    createdAt,
+  };
   const replaced = await readRecord(file).catch(() => undefined);
   try {
     await writeRecord(file, record);
