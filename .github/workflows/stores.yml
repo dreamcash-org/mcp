@@ -58,9 +58,11 @@ jobs:
           home="$RUNNER_TEMP/home"
           keychain="$home/Library/Keychains/login.keychain-db"
           mkdir -p "$home/Library/Keychains" "$RUNNER_TEMP/empty" "$RUNNER_TEMP/kept"
+          # a keychain named login opens unlocked when made, but its password
+          # never unlocks it again (macOS ties that name to the login password)
           security create-keychain -p ci "$keychain"
-          security unlock-keychain -p ci "$keychain"
           security set-keychain-settings "$keychain"
+          security show-keychain-info "$keychain"
           echo "CHECK_HOME=$home" >> "$GITHUB_ENV"
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: "macOS: the keychain"
@@ -76,7 +78,7 @@ jobs:
           if [ "$(launchctl managername)" != "Aqua" ]; then
             HOME="$CHECK_HOME" node store-check.mjs seal file
           fi
-      - name: "macOS: a locked keychain: new keys go to the file, a kept key says how to unlock"
+      - name: "macOS: a locked keychain: a kept key says how to unlock, new keys go to the file"
         if: runner.os == 'macOS'
         run: |
           kept="$RUNNER_TEMP/kept/agent-key.json"
@@ -84,14 +86,9 @@ jobs:
           security lock-keychain "$KEYCHAIN"
           HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs refuse "$kept"
           HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs seal file
-          security unlock-keychain -p ci "$KEYCHAIN"
-          test "$(HOME="$CHECK_HOME" node store-check.mjs read "$kept")" != none
       - name: "macOS: clean up"
         if: always() && runner.os == 'macOS'
-        run: |
-          security unlock-keychain -p ci "$KEYCHAIN" || true
-          HOME="$CHECK_HOME" node store-check.mjs clean "$KEYCHAIN" || true
-          security delete-keychain "$KEYCHAIN" || true
+        run: security delete-keychain "$KEYCHAIN" || true
 
       - name: "Windows: DPAPI"
         if: runner.os == 'Windows'

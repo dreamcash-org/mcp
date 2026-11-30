@@ -634,9 +634,13 @@ describe("the MCP an agent talks to", () => {
     };
     const { address } = privateKeyToAccount(generatePrivateKey());
     await mkdir(dirname(file), { recursive: true });
+    // the keychain file is there; the keychain in it is locked
+    const keychain = join(dirname(file), "login.keychain-db");
+    await writeFile(keychain, "");
     const record = JSON.stringify({
       address,
       store: "keychain",
+      keychain,
       createdAt: "",
     });
     await writeFile(file, record);
