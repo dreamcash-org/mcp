@@ -67,10 +67,10 @@ jobs:
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: "macOS: the keychain"
         if: runner.os == 'macOS'
-        run: HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs seal store
+        run: HOME="$CHECK_HOME" node store-check.mjs seal store
       - name: "macOS: no login keychain under HOME: the file, no dialog"
         if: runner.os == 'macOS'
-        run: HOME="$RUNNER_TEMP/empty" ASSUME_DESKTOP=1 node store-check.mjs seal file
+        run: HOME="$RUNNER_TEMP/empty" node store-check.mjs seal file
       - name: "macOS: outside the desktop session: the file"
         if: runner.os == 'macOS'
         run: |
@@ -82,10 +82,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           kept="$RUNNER_TEMP/kept/agent-key.json"
-          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs keep "$kept"
+          HOME="$CHECK_HOME" node store-check.mjs keep "$kept"
           security lock-keychain "$KEYCHAIN"
-          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs refuse "$kept"
-          HOME="$CHECK_HOME" ASSUME_DESKTOP=1 node store-check.mjs seal file
+          HOME="$CHECK_HOME" node store-check.mjs refuse "$kept"
+          HOME="$CHECK_HOME" node store-check.mjs seal file
       - name: "macOS: clean up"
         if: always() && runner.os == 'macOS'
         run: security delete-keychain "$KEYCHAIN" || true

@@ -19,8 +19,6 @@ import {
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
-  type RunCommand,
-  runCommand,
   storedAgentAccount,
   systemKeyStore,
 } from "../src/agentKey";
@@ -36,17 +34,7 @@ const check = (label: string, ok: boolean, detail?: unknown) => {
   if (!ok) failures += 1;
 };
 
-// A CI runner may not be macOS's logged-in desktop session; ASSUME_DESKTOP
-// answers only that question, every store call stays real
-const run: RunCommand = async (command, args, input) => {
-  if (command === "/bin/launchctl" && process.env.ASSUME_DESKTOP) {
-    const real = await runCommand(command, args, input);
-    console.log(`     launchctl managername says ${real.stdout.trim()}`);
-    return { code: 0, stdout: "Aqua\n", stderr: "" };
-  }
-  return runCommand(command, args, input);
-};
-const store: KeyStore = { ...systemKeyStore({ run }), service: SERVICE };
+const store: KeyStore = { ...systemKeyStore(), service: SERVICE };
 
 const recordOf = async (file: string) =>
   JSON.parse(await readFile(file, "utf8")) as Record<string, string>;

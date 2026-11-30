@@ -132,8 +132,11 @@ export const systemKeyStore = ({
 /** A store that won't give back a key it holds; the message is the user's fix */
 export class KeyStoreRefused extends Error {}
 
+// the first line only: PowerShell follows it with a screen of script context
 const failed = (command: string, { code, stderr }: CommandOutcome) =>
-  new Error(`${command} exited ${code}: ${stderr.trim() || "no reason given"}`);
+  new Error(
+    `${command} exited ${code}: ${stderr.trim().split(/\r?\n/)[0] || "no reason given"}`,
+  );
 
 const overSsh = (env: NodeJS.ProcessEnv) =>
   Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
