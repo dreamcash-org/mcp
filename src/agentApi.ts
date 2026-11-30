@@ -87,7 +87,8 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
       headers: body ? { "content-type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
-    const answer = (await response.json().catch(() => ({}))) as {
+    // an empty or `null` body reads as no details
+    const answer = ((await response.json().catch(() => undefined)) ?? {}) as {
       message?: string;
       code?: string;
       error?: AgentGuidance;
@@ -131,6 +132,13 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
         code,
         clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH),
       }),
+    // a link the user opens in their Dreamcash app to approve this new key
+    connectLink: (clientName: string) =>
+      call<{ url: string; expiresAt: string }>(
+        "POST",
+        "/api/ai-agent/links/request",
+        { clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH) },
+      ),
   };
 };
 
