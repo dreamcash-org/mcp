@@ -316,11 +316,10 @@ const writeRecord = async (file: string, record: KeyRecord) => {
   const folder = dirname(file);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   if (basename(folder) === ".dreamcash") {
-    // a `git add -A` in a repository above it never takes the key
+    // a `git add -A` in a repository above it never takes the key; one
+    // already there stays, and failing to write it never stops the key
     await writeFile(join(folder, ".gitignore"), "*\n", { flag: "wx" }).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-      },
+      () => {},
     );
   }
   const written = `${file}.tmp`;
