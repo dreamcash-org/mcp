@@ -101,16 +101,28 @@ isn't found, use its full path, which `which npx` prints in your terminal
   signed in the Dreamcash app, which shows exactly what you sign. Read it
   before you approve: an agent can be wrong, or be misled by what it reads.
 - **The agent's key stays on its machine.** The first time it connects, this
-  server makes a key and saves it in `~/.dreamcash/agent-key.json`, readable
-  only by your user. Dreamcash never sees it. Every call the agent makes is
-  signed with it, so whoever holds the file can read your account and ask for
-  trades as this agent.
+  server makes a key and keeps it in your system's password store: the login
+  keychain on macOS, encrypted with your Windows login (DPAPI) on Windows, the
+  keyring (`secret-tool`) on a Linux desktop. Where there is none (servers,
+  containers, cloud computers), or when `DREAMCASH_AGENT_KEY_FILE` is set, it
+  keeps the key in a file readable only by your user. Either way
+  `~/.dreamcash/agent-key.json` says where the key is, and a key file from an
+  earlier version moves into the store once the store has proven it holds it.
+  The folder gets a `.gitignore`, so git never commits it.
+  Dreamcash never sees the key. Every call the agent makes is signed with it,
+  so whoever holds it can read your account and ask for trades as this agent.
+- **What the password store protects against.** Accidental and untargeted
+  reads: a backup or dotfile sync, an agent reading through its home folder,
+  a sweep for secret files. It does **not** stop a program running as your
+  user that is deliberately told to fetch the key: this server reads it
+  without asking you, and anything running as you can do the same. Don't let
+  untrusted agents or code run as the user that holds the key.
 - **If you let it trade on its own**, that key becomes an API wallet of your
-  main account on Hyperliquid until it expires. Whoever holds the file can
+  main account on Hyperliquid until it expires. Whoever holds the key can
   then trade any market there directly, and deposit into HLP (deposits stay
   locked for 4 days), outside Dreamcash and its limits: your limits bind only
   the trades the agent asks Dreamcash for. It can't withdraw or send your
-  funds. So keep the file as safe as the money on your main wallet, and pick a
+  funds. So keep the key as safe as the money on your main wallet, and pick a
   short key life. Before it signs a trade, this server checks that it is the
   one the agent asked for, on your main wallet, at prices within 10% of
   Hyperliquid's live price.
@@ -120,8 +132,8 @@ isn't found, use its full path, which `which npx` prints in your terminal
 - **What the agent sees**: the balances, positions and history of every
   wallet in your Dreamcash account.
 - **To disconnect** it, swipe it away in Connected AI: the app also revokes
-  its key on Hyperliquid when it trades on its own. Deleting the key file
-  disconnects this machine too. Pairing again makes a new key in
+  its key on Hyperliquid when it trades on its own. Deleting `agent-key.json`
+  disconnects this machine too. Pairing again makes a new key, recorded in
   `agent-key.json.pending`; the key before it keeps working until the new one
   pairs.
 
@@ -131,7 +143,7 @@ isn't found, use its full path, which `which npx` prints in your terminal
 | --- | --- |
 | `dreamcash_unreachable` | Check the machine is online; try again in a minute. |
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
-| `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
+| `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, that store must be unlocked: over SSH the login keychain is often locked (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
 | No Dreamcash tools after connecting | Restart the agent or reload its MCP servers: some clients don't notice new tools by themselves. |
 | `code_invalid` | The code expired or was used: read the one the app shows now (Settings › Connected AI) and give it to the agent. |
 | `update_required` | Run the server as `npx -y @dreamcash-org/mcp@latest` once (npx may keep using a version it already downloaded), then restart the agent. |
@@ -140,7 +152,7 @@ isn't found, use its full path, which `which npx` prints in your terminal
 
 | Variable | Default |
 | --- | --- |
-| `DREAMCASH_AGENT_KEY_FILE` | `~/.dreamcash/agent-key.json` |
+| `DREAMCASH_AGENT_KEY_FILE` | `~/.dreamcash/agent-key.json`, pointing at the system password store where there is one. Setting it keeps the key in that file. |
 | `DREAMCASH_API_URL` | `https://api.dreamcash.xyz` (https only; plain http only for `localhost`) |
 
 ## License

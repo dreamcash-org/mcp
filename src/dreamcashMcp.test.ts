@@ -25,6 +25,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { agentApi, checkedApiUrl } from "./agentApi";
 import {
+  KEY_FILE_ONLY,
+  type KeyStore,
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
@@ -434,12 +436,16 @@ describe("the MCP an agent talks to", () => {
   const agentOf = async ({
     apiUrl,
     keyFile,
+    keyStore = KEY_FILE_ONLY,
   }: {
     apiUrl: string;
     keyFile: string;
+    keyStore?: KeyStore;
   }) => {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await createDreamcashServer({ apiUrl, keyFile }).connect(serverSide);
+    await createDreamcashServer({ apiUrl, keyFile, keyStore }).connect(
+      serverSide,
+    );
     const client = new Client({ name: "test-agent", version: "0" });
     let toolListChanges = 0;
     client.setNotificationHandler("notifications/tools/list_changed", () => {
@@ -608,6 +614,50 @@ describe("the MCP an agent talks to", () => {
       },
     });
     expect(await readFile(file, "utf8")).toBe('{"privateKey": "0xab');
+  });
+
+  test("a key its keychain won't give back is the user's to fix, and never makes a new one", async () => {
+    const file = await keyFile();
+    const calls: string[][] = [];
+    const lockedKeychain: KeyStore = {
+      sealWith: "keychain",
+      service: "dreamcash-mcp-test",
+      run: async (_command, args, input = "") => {
+        calls.push(args[0] === "-i" ? input.split(" ").slice(0, 1) : args);
+        return {
+          code: 36,
+          stdout: "",
+          stderr: "User interaction is not allowed.",
+        };
+      },
+    };
+    const { address } = privateKeyToAccount(generatePrivateKey());
+    await mkdir(dirname(file), { recursive: true });
+    const record = JSON.stringify({
+      address,
+      store: "keychain",
+      createdAt: "",
+    });
+    await writeFile(file, record);
+    const { call } = await agentOf({
+      apiUrl: NOWHERE,
+      keyFile: file,
+      keyStore: lockedKeychain,
+    });
+    expect(await call("connect_dreamcash", { code: "K7QM2P" })).toMatchObject({
+      isError: true,
+      body: {
+        error: {
+          code: "key_unreadable",
+          tell_the_user: expect.stringContaining("unlock-keychain"),
+        },
+      },
+    });
+    expect(calls.every(([verb]) => verb === "find-generic-password")).toBe(
+      true,
+    );
+    expect(await readFile(file, "utf8")).toBe(record);
+    expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
   });
 
   test("Dreamcash's own guidance on a refusal reaches the agent as it was sent", async () => {
