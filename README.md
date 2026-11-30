@@ -108,7 +108,9 @@ new key takes over its settings, limits and history, and the lost key stops
 working at Dreamcash at once. If that agent traded on its own, the app also
 asks your main wallet to approve the new key on Hyperliquid, which removes
 the lost key there in the same signature. Approve only a link you just asked
-your agent for.
+your agent for. A key that is still there but can't be read (a locked keychain,
+another user) is not lost: the agent says how to make it readable, and asks
+for no link.
 
 ## Safety
 
@@ -158,8 +160,8 @@ your agent for.
   wallet in your Dreamcash account.
 - **To disconnect** it, swipe it away in Connected AI: the app also revokes
   its key on Hyperliquid when it trades on its own. Deleting `agent-key.json`
-  disconnects this machine too (connecting again then starts with an approval
-  link). Pairing again makes a new key, recorded in
+  disconnects this machine too (connecting again then starts with an
+  approval link). Pairing again makes a new key, recorded in
   `agent-key.json.pending`; the key before it keeps working until the new one
   pairs.
 

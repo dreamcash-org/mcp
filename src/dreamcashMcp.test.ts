@@ -692,6 +692,10 @@ describe("the MCP an agent talks to", () => {
         },
       },
     });
+    // nor does it count as lost: no new key asks for a link
+    expect((await call("connect_dreamcash")).body.error.code).toBe(
+      "key_unreadable",
+    );
     expect(calls.flat()).not.toContain("add-generic-password");
     expect(await readFile(file, "utf8")).toBe(record);
     expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
@@ -853,6 +857,44 @@ describe("the MCP an agent talks to", () => {
       expect(dreamcash.calls).toEqual([]);
       expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
       expect(await readFile(file, "utf8")).toBe('{"privateKey": "0xab');
+    });
+
+    test("keeps the new key where a fresh pairing would: the store this machine offers", async () => {
+      const file = await keyFile();
+      // Windows DPAPI, kept in memory: it lasts for this user whenever it runs
+      const dpapi: KeyStore = {
+        sealWith: "dpapi",
+        service: "dreamcash-mcp-test",
+        env: {},
+        run: async (_command, args, input = "") => ({
+          code: 0,
+          stdout: (args.at(-1) ?? "").includes("::Unprotect(")
+            ? Buffer.from(input, "base64").toString()
+            : Buffer.from(input).toString("base64"),
+          stderr: "",
+        }),
+      };
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      const { call } = await agentOf({
+        apiUrl: dreamcash.url,
+        keyFile: file,
+        keyStore: dpapi,
+      });
+
+      await call("connect_dreamcash");
+      const pending = JSON.parse(
+        await readFile(pendingKeyFile(file), "utf8"),
+      ) as Record<string, unknown>;
+      expect(pending).toMatchObject({ store: "dpapi" });
+      expect(pending.privateKey).toBeUndefined();
+      expect(dreamcash.linkedKeys).toEqual([pending.address as string]);
+
+      // approved: the sealed key becomes the agent's key
+      dreamcash.approved.add(pending.address as string);
+      expect((await call("get_account")).body).toEqual({ usd: 1 });
+      expect(
+        JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>,
+      ).toMatchObject({ store: "dpapi", address: pending.address });
     });
 
     test("a key Dreamcash no longer accepts is the user's to reconnect with a code", async () => {
