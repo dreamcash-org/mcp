@@ -18,7 +18,11 @@ import {
   AI_CLIENT_NAME_MAX_LENGTH,
   aiAgentRequestMessage,
 } from "./shared/constants";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import {
+  Client,
+  type ElicitResult,
+  InMemoryTransport,
+} from "@modelcontextprotocol/client";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { type Hex, recoverMessageAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -42,6 +46,8 @@ import {
   withField,
 } from "./dreamcashServer";
 import { signedFetch } from "./signedFetch";
+
+type ElicitAction = ElicitResult["action"];
 
 const dirs: string[] = [];
 const keyFile = async () => {
@@ -437,16 +443,27 @@ describe("the MCP an agent talks to", () => {
     apiUrl,
     keyFile,
     keyStore = KEY_FILE_ONLY,
+    elicitUrl,
   }: {
     apiUrl: string;
     keyFile: string;
     keyStore?: KeyStore;
+    // a client that opens links with its user (URL-mode elicitation)
+    elicitUrl?: (params: { url: string; message: string }) => ElicitAction;
   }) => {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await createDreamcashServer({ apiUrl, keyFile, keyStore }).connect(
       serverSide,
     );
-    const client = new Client({ name: "test-agent", version: "0" });
+    const client = new Client(
+      { name: "test-agent", version: "0" },
+      elicitUrl ? { capabilities: { elicitation: { url: {} } } } : {},
+    );
+    if (elicitUrl) {
+      client.setRequestHandler("elicitation/create", async (request) => ({
+        action: elicitUrl(request.params as { url: string; message: string }),
+      }));
+    }
     let toolListChanges = 0;
     client.setNotificationHandler("notifications/tools/list_changed", () => {
       toolListChanges += 1;
@@ -489,11 +506,16 @@ describe("the MCP an agent talks to", () => {
   const fakeDreamcash = ({
     tools = {},
     tradeRequest = {},
+    links = true,
   }: {
     tools?: Record<string, unknown>;
     tradeRequest?: object;
+    // whether this Dreamcash gives new keys approval links
+    links?: boolean;
   }) => {
     const approved = new Set<string>();
+    // the keys that asked for a link
+    const linkedKeys: string[] = [];
     const spentCodes = new Set<string>();
     const calls: string[] = [];
     const mcp = createMcpHandler(
@@ -540,13 +562,25 @@ describe("the MCP an agent talks to", () => {
           approved.add(signer);
           return Response.json({ connectionId: "connection-1" });
         }
+        if (pathname === "/api/ai-agent/links/request" && links) {
+          linkedKeys.push(signer);
+          return Response.json({
+            url: `https://dreamcash.test/ai/link#token-${linkedKeys.length}`,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          });
+        }
         if (!approved.has(signer)) return new Response(null, { status: 401 });
         if (pathname === "/mcp") return mcp.fetch(request);
         return Response.json(tradeRequest);
       },
     });
     servers.push(api);
-    return { url: `http://127.0.0.1:${api.port}`, approved, calls };
+    return {
+      url: `http://127.0.0.1:${api.port}`,
+      approved,
+      calls,
+      linkedKeys,
+    };
   };
 
   test("a call before pairing says to connect first", async () => {
@@ -658,6 +692,10 @@ describe("the MCP an agent talks to", () => {
         },
       },
     });
+    // nor does it count as lost: no new key asks for a link
+    expect((await call("connect_dreamcash")).body.error.code).toBe(
+      "key_unreadable",
+    );
     expect(calls.flat()).not.toContain("add-generic-password");
     expect(await readFile(file, "utf8")).toBe(record);
     expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
@@ -696,14 +734,17 @@ describe("the MCP an agent talks to", () => {
 
   test("pairs with the code the user read off their app, and only a valid one", async () => {
     const file = await keyFile();
-    const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+    const dreamcash = fakeDreamcash({
+      tools: { get_account: { usd: 1 } },
+      links: false,
+    });
     const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
 
+    // a Dreamcash that gives no link leaves the code
     expect((await call("connect_dreamcash")).body).toMatchObject({
       connected: false,
       next_step: expect.stringContaining("Settings › Connected AI"),
     });
-    expect(dreamcash.calls).toEqual([]);
 
     const wrong = await call("connect_dreamcash", { code: "AAAAAA" });
     expect(wrong.body.error.code).toBe("code_invalid");
@@ -720,6 +761,152 @@ describe("the MCP an agent talks to", () => {
     expect((await call("connect_dreamcash")).body).toMatchObject({
       connected: true,
       key_address: key?.address,
+    });
+  });
+
+  describe("with its key gone", () => {
+    test("makes a new key, which asks for a link the agent shows as it is, and works once the user approved it", async () => {
+      const file = await keyFile();
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      const { call, toolListChanges } = await agentOf({
+        apiUrl: dreamcash.url,
+        keyFile: file,
+      });
+
+      const asked = await call("connect_dreamcash", { agent_name: "Grok Bot" });
+      expect(asked.body).toMatchObject({
+        connected: false,
+        approve_link: "https://dreamcash.test/ai/link#token-1",
+        next_step: expect.stringContaining("exactly as it is"),
+      });
+      // agent-facing text never says where the key is kept
+      expect(JSON.stringify(asked.body)).not.toMatch(
+        /keychain|keyring|\.dreamcash|agent-key|DPAPI/i,
+      );
+      const fresh = await storedAgentAccount(pendingKeyFile(file));
+      expect(dreamcash.linkedKeys).toEqual([fresh?.address as string]);
+      expect(await storedAgentAccount(file)).toBeUndefined();
+
+      // asked again before approving: the same key asks again
+      await call("connect_dreamcash");
+      expect(dreamcash.linkedKeys).toEqual([
+        fresh?.address as string,
+        fresh?.address as string,
+      ]);
+
+      // the user approved it in the app: the agent's next call just works
+      dreamcash.approved.add(fresh?.address as string);
+      expect((await call("get_account")).body).toEqual({ usd: 1 });
+      expect((await storedAgentAccount(file))?.address).toBe(fresh?.address);
+      expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
+      expect(toolListChanges()).toBe(1);
+    });
+
+    test("opens the link through the client when it offers URL elicitation", async () => {
+      const file = await keyFile();
+      const dreamcash = fakeDreamcash({});
+      const elicited: { url: string; message: string }[] = [];
+      const { call } = await agentOf({
+        apiUrl: dreamcash.url,
+        keyFile: file,
+        elicitUrl: (params) => {
+          elicited.push(params);
+          return "accept";
+        },
+      });
+
+      const asked = await call("connect_dreamcash", { agent_name: "Grok Bot" });
+      expect(elicited).toEqual([
+        expect.objectContaining({
+          mode: "url",
+          url: "https://dreamcash.test/ai/link#token-1",
+          message: expect.stringContaining("Approve Grok Bot"),
+        }),
+      ]);
+      // the link went to the user, not into the model's context
+      expect(asked.body).toMatchObject({ connected: false });
+      expect(asked.body.approve_link).toBeUndefined();
+      expect(asked.body.next_step).toContain("connect_dreamcash again");
+    });
+
+    test("a user who declines the link is asked, not sent it again", async () => {
+      const dreamcash = fakeDreamcash({});
+      const { call } = await agentOf({
+        apiUrl: dreamcash.url,
+        keyFile: await keyFile(),
+        elicitUrl: () => "decline",
+      });
+      const { body } = await call("connect_dreamcash");
+      expect(body.approve_link).toBeUndefined();
+      expect(body.next_step).toContain("didn't open the link");
+    });
+
+    test("a key that's there but can't be read never asks for a link", async () => {
+      const file = await keyFile();
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, '{"privateKey": "0xab');
+      const dreamcash = fakeDreamcash({});
+      const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+
+      expect((await call("connect_dreamcash")).body.error.code).toBe(
+        "key_unreadable",
+      );
+      expect((await call("get_account")).body.error.code).toBe(
+        "key_unreadable",
+      );
+      expect(dreamcash.calls).toEqual([]);
+      expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
+      expect(await readFile(file, "utf8")).toBe('{"privateKey": "0xab');
+    });
+
+    test("keeps the new key where a fresh pairing would: the store this machine offers", async () => {
+      const file = await keyFile();
+      // Windows DPAPI, kept in memory: it lasts for this user whenever it runs
+      const dpapi: KeyStore = {
+        sealWith: "dpapi",
+        service: "dreamcash-mcp-test",
+        env: {},
+        run: async (_command, args, input = "") => ({
+          code: 0,
+          stdout: (args.at(-1) ?? "").includes("::Unprotect(")
+            ? Buffer.from(input, "base64").toString()
+            : Buffer.from(input).toString("base64"),
+          stderr: "",
+        }),
+      };
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      const { call } = await agentOf({
+        apiUrl: dreamcash.url,
+        keyFile: file,
+        keyStore: dpapi,
+      });
+
+      await call("connect_dreamcash");
+      const pending = JSON.parse(
+        await readFile(pendingKeyFile(file), "utf8"),
+      ) as Record<string, unknown>;
+      expect(pending).toMatchObject({ store: "dpapi" });
+      expect(pending.privateKey).toBeUndefined();
+      expect(dreamcash.linkedKeys).toEqual([pending.address as string]);
+
+      // approved: the sealed key becomes the agent's key
+      dreamcash.approved.add(pending.address as string);
+      expect((await call("get_account")).body).toEqual({ usd: 1 });
+      expect(
+        JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>,
+      ).toMatchObject({ store: "dpapi", address: pending.address });
+    });
+
+    test("a key Dreamcash no longer accepts is the user's to reconnect with a code", async () => {
+      const file = await keyFile();
+      await newAgentAccount(file);
+      const dreamcash = fakeDreamcash({});
+      const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+      expect((await call("connect_dreamcash")).body).toMatchObject({
+        connected: false,
+        next_step: expect.stringContaining("Settings › Connected AI"),
+      });
+      expect(dreamcash.linkedKeys).toEqual([]);
     });
   });
 

@@ -95,6 +95,23 @@ isn't found, use its full path, which `which npx` prints in your terminal
    default $1,000 per order, 10x leverage, $5,000 a day) and how many days its
    key lasts, and approve its key with your main wallet.
 
+Or, without a code: ask your agent to connect to Dreamcash. It answers with an
+approval link (or your agent app opens it for you). Open it on the phone with
+the Dreamcash app and approve the agent there.
+
+### When the key is lost
+
+If the machine loses the agent's key (a wiped or reset computer, a deleted
+key file), the agent makes a new key and asks you to approve it with a link,
+as above. In the app, pick **Replace** and the connection the agent had: the
+new key takes over its settings, limits and history, and the lost key stops
+working at Dreamcash at once. If that agent traded on its own, the app also
+asks your main wallet to approve the new key on Hyperliquid, which removes
+the lost key there in the same signature. Approve only a link you just asked
+your agent for. A key that is still there but can't be read (a locked keychain,
+another user) is not lost: the agent says how to make it readable, and asks
+for no link.
+
 ## Safety
 
 - **Dreamcash holds no key that can trade for you.** Everything you approve is
@@ -134,14 +151,17 @@ isn't found, use its full path, which `which npx` prints in your terminal
   short key life. Before it signs a trade, this server checks that it is the
   one the agent asked for, on your main wallet, at prices within 10% of
   Hyperliquid's live price.
-- **Give your code only to your own agent.** Anyone who has it in its 10
-  minutes can connect their agent to your account; the app tells you each
-  time an AI connects.
+- **Give your code only to your own agent, and approve only your own agent's
+  link.** Anyone who has your code in its 10 minutes can connect their agent
+  to your account, and anyone can send you an approval link: approve one only
+  right after you asked your agent to connect. The app tells you each time an
+  AI connects.
 - **What the agent sees**: the balances, positions and history of every
   wallet in your Dreamcash account.
 - **To disconnect** it, swipe it away in Connected AI: the app also revokes
   its key on Hyperliquid when it trades on its own. Deleting `agent-key.json`
-  disconnects this machine too. Pairing again makes a new key, recorded in
+  disconnects this machine too (connecting again then starts with an
+  approval link). Pairing again makes a new key, recorded in
   `agent-key.json.pending`; the key before it keeps working until the new one
   pairs.
 
