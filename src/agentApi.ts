@@ -31,6 +31,16 @@ export type AgentTradeRequest = TradeRequestToSign & {
   } | null;
 };
 
+/**
+ * Limits the user named to their agent, which the app's trade-on-its-own
+ * setup starts from; the user still sets and approves them there
+ */
+export type StartingLimits = {
+  maxOrderUsd?: number;
+  maxLeverage?: number;
+  maxDailyUsd?: number;
+};
+
 /** What an agent should do about a failure, in the shape Dreamcash answers it */
 export type AgentGuidance = {
   code: string;
@@ -127,17 +137,18 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
         { reason: reason.slice(0, 200) },
       ),
     // the code the user read off their Dreamcash app names the account
-    pair: (code: string, clientName: string) =>
+    pair: (code: string, clientName: string, limits: StartingLimits = {}) =>
       call<{ connectionId: string }>("POST", "/api/ai-agent/links/pair", {
         code,
         clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH),
+        limits,
       }),
     // a link the user opens in their Dreamcash app to approve this new key
-    connectLink: (clientName: string) =>
+    connectLink: (clientName: string, limits: StartingLimits = {}) =>
       call<{ url: string; expiresAt: string }>(
         "POST",
         "/api/ai-agent/links/request",
-        { clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH) },
+        { clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH), limits },
       ),
   };
 };

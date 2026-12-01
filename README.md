@@ -91,9 +91,10 @@ isn't found, use its full path, which `which npx` prints in your terminal
    6-character code, valid for 10 minutes.
 2. Tell your agent to connect to Dreamcash with that code. It's connected
    at once, and the app lists it under Connected AI.
-3. To let it trade on its own, open it in Connected AI, pick its limits (by
-   default $1,000 per order, 10x leverage, $5,000 a day) and how many days its
-   key lasts, and approve its key with your main wallet.
+3. To let it trade on its own, open it in Connected AI, pick its limits (they
+   start at $50 per order, 3x leverage and $250 a day, or at the budget and
+   leverage you gave your agent) and how many days its key lasts, and approve
+   its key with your main wallet.
 
 Or, without a code: ask your agent to connect to Dreamcash. It answers with an
 approval link (or your agent app opens it for you). Open it on the phone with
@@ -111,6 +112,15 @@ the lost key there in the same signature. Approve only a link you just asked
 your agent for. A key that is still there but can't be read (a locked keychain,
 another user) is not lost: the agent says how to make it readable, and asks
 for no link.
+
+### When you disconnected it
+
+Once you disconnect the agent in the app, its next call to Dreamcash finds
+out: it makes a new key and answers, in that same call, with an approval link
+for you (or your agent app opens it). Approve it in the app to connect the
+agent again; the old key never comes back. Until then the agent can't trade
+on its own, and every Dreamcash call answers the same link rather than an
+error to retry.
 
 ## Safety
 
@@ -169,7 +179,8 @@ for no link.
 
 | What the agent reports | What to do |
 | --- | --- |
-| `dreamcash_unreachable` | Check the machine is online; try again in a minute. |
+| `dreamcash_unreachable` | Check the machine is online, then ask the agent to try again. |
+| `disconnected` | You disconnected the agent (or removed its connection): open the link it shows and approve it in the app, or give it a new code. |
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
 | `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, `tell_the_user` says how to open it: usually start the agent from your logged-in desktop session (the store is locked over SSH and before you log in), or on macOS unlock the keychain first (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
 | No Dreamcash tools after connecting | Restart the agent or reload its MCP servers: some clients don't notice new tools by themselves. |
