@@ -1,16 +1,41 @@
 # Dreamcash MCP
 
-Let your own AI agent work with your [Dreamcash](https://dreamcash.xyz)
-account. Dreamcash is a trading app on Hyperliquid; this MCP server lets an
-agent such as Claude Code, Grok Bot, Hermes, OpenClaw or Cursor read your
-account and markets, and trade: **each trade approved by you in the Dreamcash
-app, or, if you let it, on its own within limits you set.**
+Let your AI work with your [Dreamcash](https://dreamcash.xyz) account.
+Dreamcash is a trading app on Hyperliquid; its MCP lets an AI app or agent
+(Claude, ChatGPT, Grok, Gemini, Claude Code, Codex, Hermes, OpenClaw, Cursor)
+read your account and markets, and trade: **each trade approved by you in
+the Dreamcash app, or, if you let it, on its own within limits you set.**
 
-> Using a chat app that connects to remote MCP servers (Claude, ChatGPT,
-> Grok, Gemini)? You don't need this package: add
-> `https://api.dreamcash.xyz/mcp` as a custom connector instead, and enter
-> the code from the Dreamcash app (Settings › Connected AI) when it asks. Each
-> trade then waits for you; trading on its own needs this package.
+## Start with the connector
+
+Add the Dreamcash connector to your AI app, as a custom connector (a remote
+MCP server):
+
+```text
+https://api.dreamcash.xyz/mcp
+```
+
+When it asks you to sign in, enter the 6-character code the Dreamcash app
+shows under **Settings › Connected AI**. Your AI can then read your account
+and markets and ask for trades, each one approved by you in the app. You need
+a Dreamcash account, made in the Dreamcash app for
+[iPhone](https://apps.apple.com/app/id6748916424) or
+[Android](https://play.google.com/store/apps/details?id=xyz.dreamcash.app).
+
+## Trading on its own
+
+This package is how an agent trades on its own. You don't install it
+yourself: once the connector is added, ask your agent to trade on its own.
+If it can run commands on a computer of its own (Grok Bot, Claude Code,
+Codex, Hermes, OpenClaw), the connector hands it a one-time code, and it
+starts this package (`npx -y @dreamcash-org/mcp@latest`) and pairs it with
+that code. There is nothing for you to type.
+
+Then open the Dreamcash app: the new connection says which of your
+connections set it up. Pick its limits (they start at $50 per order, 3x
+leverage and $250 a day, or at the budget and leverage you gave your agent)
+and how many days its key lasts, and approve its key with your main wallet.
+Until you do, each trade still waits for you.
 
 ## What your agent can do
 
@@ -36,11 +61,10 @@ Try asking it:
 - "Buy $50 of HYPE at 3x with a stop loss 5% below."
 - "Close everything I have open on BTC."
 
-## Set up
+## Adding the package yourself
 
-You need Node.js 20 or newer and a Dreamcash account (made in the Dreamcash
-app for [iPhone](https://apps.apple.com/app/id6748916424) or
-[Android](https://play.google.com/store/apps/details?id=xyz.dreamcash.app)).
+For an agent that doesn't use the connector, or to set it up by hand. You
+need Node.js 20 or newer.
 
 Add a local (stdio) MCP server that runs:
 
@@ -78,23 +102,25 @@ args = ["-y", "@dreamcash-org/mcp@latest"]
 **Gemini for Mac**: Customize › Connectors › Add custom app › Local MCP, with
 the command `npx -y @dreamcash-org/mcp@latest`.
 
-**Agents that set up their own tools** (Grok Bot, Hermes, OpenClaw): ask
-the agent to add a local MCP server that runs `npx -y @dreamcash-org/mcp@latest`.
+**Agents that set up their own tools** (Grok Bot, Hermes, OpenClaw): with
+the connector added, they do it themselves when you ask them to trade on
+their own. Without it, ask the agent to add a local MCP server that runs
+`npx -y @dreamcash-org/mcp@latest`.
 
 Desktop apps often start servers without your terminal's `PATH`: if `npx`
 isn't found, use its full path, which `which npx` prints in your terminal
 (e.g. `/opt/homebrew/bin/npx`).
 
-## Connect your account
+## Connect the package to your account
+
+An agent the connector set up is connected already. Otherwise:
 
 1. In the Dreamcash app, open **Settings › Connected AI**. It shows a
    6-character code, valid for 10 minutes.
 2. Tell your agent to connect to Dreamcash with that code. It's connected
    at once, and the app lists it under Connected AI.
-3. To let it trade on its own, open it in Connected AI, pick its limits (they
-   start at $50 per order, 3x leverage and $250 a day, or at the budget and
-   leverage you gave your agent) and how many days its key lasts, and approve
-   its key with your main wallet.
+3. To let it trade on its own, open it in Connected AI and approve its key
+   with your main wallet, as above.
 
 Or, without a code: ask your agent to connect to Dreamcash. It answers with an
 approval link (or your agent app opens it for you). Open it on the phone with
@@ -166,6 +192,11 @@ error to retry.
   to your account, and anyone can send you an approval link: approve one only
   right after you asked your agent to connect. The app tells you each time an
   AI connects.
+- **An agent your connector set up says so in the app** ("set up by your
+  Grok connection"). The code the connector hands it pairs once, within 10
+  minutes, and gives the package no more than the connector has: it asks
+  you for each trade. Approve trading on its own only for an agent you asked
+  to trade on its own.
 - **What the agent sees**: the balances, positions and history of every
   wallet in your Dreamcash account.
 - **To disconnect** it, swipe it away in Connected AI: the app also revokes
