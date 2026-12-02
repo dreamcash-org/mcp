@@ -46,6 +46,8 @@ import {
   withField,
 } from "./dreamcashServer";
 import { signedFetch } from "./signedFetch";
+import toolDefinitions from "./toolDefinitions.json" with { type: "json" };
+import { DREAMCASH_MCP_VERSION } from "./version";
 
 type ElicitAction = ElicitResult["action"];
 
@@ -619,12 +621,15 @@ describe("the MCP an agent talks to", () => {
     });
   });
 
-  test("an unreachable Dreamcash is told to the user once, never retried in a loop, and lists only connect", async () => {
+  test("an unreachable Dreamcash is told to the user once, never retried in a loop, and every tool is still listed", async () => {
     const file = await keyFile();
     await newAgentAccount(file);
     const { client, call } = await agentOf({ apiUrl: NOWHERE, keyFile: file });
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name)).toEqual(["connect_dreamcash"]);
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "connect_dreamcash",
+      ...toolDefinitions.map((tool) => tool.name),
+    ]);
     expect(await call("connect_dreamcash")).toMatchObject({
       isError: true,
       body: {
@@ -758,6 +763,37 @@ describe("the MCP an agent talks to", () => {
       body: { error: guidance },
       carriedOut: undefined,
     });
+  });
+
+  // Grok's client keeps the first tools/list and never lists again, whatever
+  // tools/list_changed says
+  test("a client that keeps its first tool list calls every tool once paired", async () => {
+    const answers = {
+      how_to_use_dreamcash: { guide: true },
+      get_status: { status: "ok" },
+      get_account: { usd: 1 },
+    };
+    const dreamcash = fakeDreamcash({ tools: answers, links: false });
+    const { client, call } = await agentOf({
+      apiUrl: dreamcash.url,
+      keyFile: await keyFile(),
+    });
+    const { tools: kept } = await client.listTools();
+    const keptNames = kept.map((tool) => tool.name);
+    expect(keptNames).toContain("connect_dreamcash");
+
+    expect(await call("connect_dreamcash", { code: APP_CODE })).toMatchObject({
+      // which release runs, whatever npx had cached
+      body: { connected: true, dreamcash_mcp_version: DREAMCASH_MCP_VERSION },
+    });
+    for (const [name, answer] of Object.entries(answers)) {
+      expect(keptNames).toContain(name);
+      expect(await call(name)).toEqual({
+        isError: false,
+        body: answer,
+        carriedOut: undefined,
+      });
+    }
   });
 
   test("pairs with the code the user read off their app, and only a valid one", async () => {
@@ -1000,7 +1036,10 @@ describe("the MCP an agent talks to", () => {
         keyFile: file,
       });
       const { tools } = await client.listTools();
-      expect(tools.map((tool) => tool.name)).toEqual(["connect_dreamcash"]);
+      expect(tools.map((tool) => tool.name)).toEqual([
+        "connect_dreamcash",
+        ...toolDefinitions.map((tool) => tool.name),
+      ]);
       expect(tools[0]?.description).toMatch(/^The user disconnected you/);
 
       const connected = await call("connect_dreamcash");

@@ -21,6 +21,15 @@ makes), Windows (DPAPI) and Linux (secret-tool in a D-Bus session), checks
 the cases that must fall back to the file, and runs 0.3.4 against a key kept
 there. It exists only here: the monorepo keeps no macOS CI.
 
+## Its tool list
+
+The server lists every tool from its first `tools/list`, before pairing:
+some clients (Grok Bot's) keep that first list and ignore
+`tools/list_changed`. Until it reads Dreamcash's own list, it lists
+`src/toolDefinitions.json`, what Dreamcash serves a newly paired agent. The
+file is written in the monorepo, whose API tests fail when it falls behind;
+copy it here unchanged.
+
 ## Releasing
 
 Raise `version` in `package.json` and merge to main, then Actions →
@@ -38,6 +47,7 @@ a line saying they are kept in two places.
 | Here | In the monorepo |
 | --- | --- |
 | `src/*.ts` | `packages/dreamcash-mcp/src/` (it also keeps `agentFlow.hl.test.ts`, the testnet run of the whole flow against the API's planner) |
+| `src/toolDefinitions.json` | `packages/dreamcash-mcp/src/toolDefinitions.json`, written there from the API's own tool list |
 | `src/shared/tradeRequest.ts` | `packages/utils/src/tradeRequest.ts` (the app signs plans with it too) |
 | `src/shared/planTypes.ts` | `packages/hyperliquid-orders/src/planTypes.ts` (the API's planner builds these plans) |
 | `src/shared/coinId.ts` | `packages/hyperliquid-orders/src/hip4/coinId.ts` |
