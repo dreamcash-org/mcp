@@ -31,8 +31,10 @@ The server lists every tool from its first `tools/list`, before pairing:
 some clients (Grok Bot's) keep that first list and ignore
 `tools/list_changed`. Until it reads Dreamcash's own list, it lists
 `src/toolDefinitions.json`, what Dreamcash serves a newly paired agent. The
-file is written in the monorepo, whose API tests fail when it falls behind;
-copy it here unchanged.
+file is written in the monorepo, whose API tests fail when it differs in
+anything from what the API serves, descriptions included: a client that keeps
+the first list keeps those descriptions until the next release. Copy it here
+unchanged.
 
 ## Releasing
 
