@@ -45,13 +45,13 @@ app for [iPhone](https://apps.apple.com/app/id6748916424) or
 Add a local (stdio) MCP server that runs:
 
 ```sh
-npx -y @dreamcash-org/mcp
+npx -y @dreamcash-org/mcp@latest
 ```
 
 **Claude Code**
 
 ```sh
-claude mcp add dreamcash -- npx -y @dreamcash-org/mcp
+claude mcp add dreamcash -- npx -y @dreamcash-org/mcp@latest
 ```
 
 **Claude Desktop, Cursor and other clients configured with JSON**
@@ -61,7 +61,7 @@ claude mcp add dreamcash -- npx -y @dreamcash-org/mcp
   "mcpServers": {
     "dreamcash": {
       "command": "npx",
-      "args": ["-y", "@dreamcash-org/mcp"]
+      "args": ["-y", "@dreamcash-org/mcp@latest"]
     }
   }
 }
@@ -72,14 +72,14 @@ claude mcp add dreamcash -- npx -y @dreamcash-org/mcp
 ```toml
 [mcp_servers.dreamcash]
 command = "npx"
-args = ["-y", "@dreamcash-org/mcp"]
+args = ["-y", "@dreamcash-org/mcp@latest"]
 ```
 
 **Gemini for Mac**: Customize › Connectors › Add custom app › Local MCP, with
-the command `npx -y @dreamcash-org/mcp`.
+the command `npx -y @dreamcash-org/mcp@latest`.
 
 **Agents that set up their own tools** (Grok Bot, Hermes, OpenClaw): ask
-the agent to add a local MCP server that runs `npx -y @dreamcash-org/mcp`.
+the agent to add a local MCP server that runs `npx -y @dreamcash-org/mcp@latest`.
 
 Desktop apps often start servers without your terminal's `PATH`: if `npx`
 isn't found, use its full path, which `which npx` prints in your terminal
@@ -183,7 +183,7 @@ error to retry.
 | `disconnected` | You disconnected the agent (or removed its connection): open the link it shows and approve it in the app, or give it a new code. |
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
 | `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, `tell_the_user` says how to open it: usually start the agent from your logged-in desktop session (the store is locked over SSH and before you log in), or on macOS unlock the keychain first (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
-| No Dreamcash tools after connecting | Restart the agent or reload its MCP servers: some clients don't notice new tools by themselves. |
+| The agent can't find the Dreamcash tools (`Tool ... was not found`), or can't trade on its own | Tell the agent to remove the Dreamcash MCP server and add it again with `npx -y @dreamcash-org/mcp@latest`, then restart the agent. Some clients keep an old tool list, or run an old version npx has cached. Trading on its own works only through this server, not through Dreamcash's hosted connector. |
 | `code_invalid` | The code expired or was used: read the one the app shows now (Settings › Connected AI) and give it to the agent. |
 | `update_required` | Run the server as `npx -y @dreamcash-org/mcp@latest` once (npx may keep using a version it already downloaded), then restart the agent. |
 

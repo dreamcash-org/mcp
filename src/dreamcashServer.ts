@@ -625,6 +625,7 @@ export const createDreamcashServer = ({
     return text({
       connected: true,
       key_address: account?.address,
+      dreamcash_mcp_version: DREAMCASH_MCP_VERSION,
       tools: tools.map((tool) => tool.name),
       how_to_use: client.getInstructions(),
       next_step:

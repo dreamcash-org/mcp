@@ -47,6 +47,7 @@ import {
 } from "./dreamcashServer";
 import { signedFetch } from "./signedFetch";
 import toolDefinitions from "./toolDefinitions.json" with { type: "json" };
+import { DREAMCASH_MCP_VERSION } from "./version";
 
 type ElicitAction = ElicitResult["action"];
 
@@ -782,7 +783,8 @@ describe("the MCP an agent talks to", () => {
     expect(keptNames).toContain("connect_dreamcash");
 
     expect(await call("connect_dreamcash", { code: APP_CODE })).toMatchObject({
-      body: { connected: true },
+      // which release runs, whatever npx had cached
+      body: { connected: true, dreamcash_mcp_version: DREAMCASH_MCP_VERSION },
     });
     for (const [name, answer] of Object.entries(answers)) {
       expect(keptNames).toContain(name);
