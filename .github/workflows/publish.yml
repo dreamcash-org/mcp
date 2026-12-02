@@ -1,6 +1,8 @@
 # Publishes @dreamcash-org/mcp to npm: run it by hand from the Actions tab.
 # It type-checks, tests and builds main, publishes it as the package's npm
-# trusted publisher, then tags it v<version>.
+# trusted publisher, then tags it v<version>. A pre-release (a version such
+# as 0.3.8-next.0) goes out under the `next` dist-tag from any branch and
+# leaves `latest` where it was.
 name: Publish to npm
 
 permissions:
@@ -11,6 +13,12 @@ permissions:
 
 on:
   workflow_dispatch:
+    inputs:
+      dist-tag:
+        description: "latest (main only) or next (a pre-release version, any branch)"
+        type: choice
+        options: [latest, next]
+        default: latest
 
 concurrency:
   group: ${{ github.workflow }}
@@ -19,7 +27,7 @@ concurrency:
 jobs:
   publish:
     name: Test, build and publish
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.dist-tag == 'next'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -48,7 +56,17 @@ jobs:
             echo "${version} is already on npm: raise version in package.json" >&2
             exit 1
           fi
+          # next takes only pre-release versions, so the plain version stays free for latest
+          case "${DIST_TAG}:${version}" in
+            next:*-*) ;;
+            next:* | latest:*-*)
+              echo "${version} can't go out as ${DIST_TAG}: next takes a pre-release such as 0.3.8-next.0, latest a plain version" >&2
+              exit 1
+              ;;
+          esac
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+        env:
+          DIST_TAG: ${{ inputs.dist-tag }}
 
       - name: Install
         run: bun install --frozen-lockfile
@@ -60,7 +78,9 @@ jobs:
         run: bun run build
 
       - name: Publish
-        run: npm publish --access public
+        run: npm publish --access public --tag "${DIST_TAG}"
+        env:
+          DIST_TAG: ${{ inputs.dist-tag }}
 
       - name: Tag it
         run: |

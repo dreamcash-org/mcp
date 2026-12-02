@@ -27,6 +27,12 @@ Raise `version` in `package.json` and merge to main, then Actions →
 **Publish to npm** → Run workflow. It type-checks, tests and builds main,
 publishes it as the package's npm trusted publisher and tags it `v<version>`.
 
+A pre-release: set `version` to one such as `0.3.8-next.0` on any branch and
+run the workflow from that branch with dist-tag `next`. It goes out as
+`@dreamcash-org/mcp@next` (`npx -y @dreamcash-org/mcp@next`) and leaves
+`latest` where it was. The workflow refuses a plain version under `next` and
+a pre-release under `latest`.
+
 ## Two copies: change both
 
 This package's source also lives in Dreamcash's private monorepo, at
