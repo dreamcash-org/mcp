@@ -295,6 +295,22 @@ describe("checkAgentPlan", () => {
     ).resolves.toBeUndefined();
   });
 
+  test("passes an order naming Dreamcash's builder at no fee", async () => {
+    await expect(
+      check([
+        step({
+          method: "order",
+          params: {
+            orders: [limit(0, true, "105000")],
+            grouping: "na",
+            builder: { b: "0x4950994884602d1b6c6d96e4fe30f58205c39395", f: 0 },
+          },
+          market: "BTC",
+        }),
+      ]),
+    ).resolves.toBeUndefined();
+  });
+
   test("checks each order of a close-all batch against its own market", async () => {
     const batch = [limit(0, true, "101000"), limit(110_001, false, "178")];
     await expect(check([orderStep(batch)])).resolves.toBeUndefined();

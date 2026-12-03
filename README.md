@@ -48,7 +48,8 @@ Until you do, each trade still waits for you.
   USDC between spot and perps, and withdrawing to one of your own wallets.
   Each request sends a push to the Dreamcash app, where you review exactly
   what will be signed and approve or refuse it. Requests you don't answer
-  expire after 15 minutes. Trades pay the same fees as in the app.
+  expire after 15 minutes. Trades pay Hyperliquid's fees only: Dreamcash
+  charges no fee on them.
 - **Trade on its own**, if you turn it on in the app: your main wallet
   approves the agent's key on Hyperliquid once, for the days you pick (up to
   180), and its orders, position changes and HLP moves on your main wallet go
