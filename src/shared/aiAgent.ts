@@ -1,10 +1,45 @@
 // Kept in two places, the Dreamcash monorepo and dreamcash-org/mcp, the same apart from import paths: change both (their AGENTS.md maps the copies).
 /**
- * The named API wallet an AI connection's own key trades under. An account
- * has 3 named slots and the apps use others ("Dreamcash web", "Dreamcash
- * (<env>)"); approving another key under this name replaces the previous one.
+ * The named API wallet the first AI trading on its own holds. Hyperliquid
+ * gives an account 3 named API wallets and other apps may hold some ("Dreamcash
+ * web", "Dreamcash (<env>)", anyone's); approving a key under a name an agent
+ * already has replaces that agent.
  */
 export const AI_AGENT_NAME = "Dreamcash AI";
+
+/** The named API wallets AIs trade on their own under, one AI apiece */
+export const AI_AGENT_SLOTS = [1, 2] as const;
+export type AiAgentSlot = (typeof AI_AGENT_SLOTS)[number];
+
+/** Hyperliquid's own limit on named API wallets per account */
+export const HL_NAMED_AGENTS_PER_ACCOUNT = 3;
+
+export const isAiAgentSlot = (slot: unknown): slot is AiAgentSlot =>
+  AI_AGENT_SLOTS.includes(slot as AiAgentSlot);
+
+// Slot 1 keeps the name every AI key was approved under before there were
+// two, so those approvals hold slot 1 as they are.
+export const aiAgentName = (slot: AiAgentSlot) =>
+  slot === 1 ? AI_AGENT_NAME : `${AI_AGENT_NAME} ${slot}`;
+
+/**
+ * The slot a key approval's params name: unset on one asked for before there
+ * were two, which holds slot 1; undefined for anything else
+ */
+export const approvalSlotOf = (slot: number | undefined) =>
+  slot === undefined ? 1 : isAiAgentSlot(slot) ? slot : undefined;
+
+const VALID_UNTIL_SUFFIX = / valid_until \d+$/;
+
+/** The AI slot a named API wallet holds, from its name with or without its expiry */
+export const aiAgentSlotNamed = (name: string): AiAgentSlot | undefined => {
+  const base = name.replace(VALID_UNTIL_SUFFIX, "");
+  return AI_AGENT_SLOTS.find((slot) => aiAgentName(slot) === base);
+};
+
+/** Whether an API wallet has a name: an account's one unnamed wallet lists with none */
+export const isNamedAgent = (name: string) =>
+  name.replace(VALID_UNTIL_SUFFIX, "").trim() !== "";
 
 /**
  * How an AI connected to Dreamcash replies, in every instruction it reads:
@@ -47,8 +82,8 @@ export const TRADE_REQUEST_STATUSES = [
 export type TradeRequestStatus = (typeof TRADE_REQUEST_STATUSES)[number];
 
 /** HL's agentName with the key's expiry, as approveAgent takes it */
-export const aiAgentNameUntil = (validUntilMs: number) =>
-  `${AI_AGENT_NAME} valid_until ${validUntilMs}`;
+export const aiAgentNameUntil = (slot: AiAgentSlot, validUntilMs: number) =>
+  `${aiAgentName(slot)} valid_until ${validUntilMs}`;
 
 /** How far an agent-signed API call's timestamp may be from the server's clock */
 export const AI_AGENT_REQUEST_MAX_SKEW_MS = 60_000;

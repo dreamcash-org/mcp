@@ -27,6 +27,11 @@ export type ApproveAgentRequestParams = {
   agentAddress: string;
   /** ms since epoch */
   validUntil: number;
+  /**
+   * The AI slot (AI_AGENT_SLOTS) the key is approved under, picked by the API;
+   * unset on approvals asked for before there were two, which hold slot 1
+   */
+  slot?: number;
 };
 
 export type CloseAllRequestParams = { slippagePct: number };

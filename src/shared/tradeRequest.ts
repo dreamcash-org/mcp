@@ -1,5 +1,5 @@
 // Kept in two places, the Dreamcash monorepo and dreamcash-org/mcp, the same apart from import paths: change both (their AGENTS.md maps the copies).
-import { aiAgentNameUntil } from "./constants";
+import { aiAgentNameUntil, approvalSlotOf } from "./constants";
 import {
   type ExchangeMethod,
   type PlanStep,
@@ -181,6 +181,17 @@ export type SignRefusal =
   | { reason: "foreign_withdrawal"; destination: string }
   | { reason: "unasked_key" };
 
+// The name is the AI slot's the request names, never another agent's
+const isAskedAgentName = (
+  agentName: string,
+  { slot, validUntil }: { slot?: number; validUntil: number },
+) => {
+  const aiSlot = approvalSlotOf(slot);
+  return (
+    aiSlot !== undefined && agentName === aiAgentNameUntil(aiSlot, validUntil)
+  );
+};
+
 /**
  * Why a reviewer won't sign a plan, checked before it claims and again on the
  * plan it claimed: a withdrawal leaves only for one of the user's own
@@ -207,7 +218,7 @@ export const refusalToSign = (
       (request.kind !== "APPROVE_AGENT" ||
         step.params.agentAddress.toLowerCase() !==
           request.params.agentAddress.toLowerCase() ||
-        step.params.agentName !== aiAgentNameUntil(request.params.validUntil))
+        !isAskedAgentName(step.params.agentName, request.params))
     ) {
       return { reason: "unasked_key" };
     }
