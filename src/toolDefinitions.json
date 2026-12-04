@@ -18,7 +18,7 @@
   {
     "name": "get_status",
     "title": "What you can do now",
-    "description": "Your connection to this Dreamcash account: whether you can trade and how (each trade confirmed by the user, or on your own with your key, until when), your limits and what's left of them today (counting every chat that uses this connection, not only this one: get_my_trade_requests lists them), each request still open (its request_id for get_trade_request), and how to unlock more. Call it whenever you're unsure why something was refused.",
+    "description": "Your connection to this Dreamcash account: whether you can trade and how (each trade confirmed by the user, or on your own with your key, until when), your limits and what's left of them today (counting every chat that uses this connection, not only this one: get_my_trade_requests lists them), each request still open (its request_id for get_trade_request), and how to unlock more. Call it whenever you're unsure why something was refused. Also your own results, this AI's alone, as the user's app shows them on your page (this_ai_trading: trades, volume, fees, realized PnL after fees, and your open positions' unrealized PnL): call it when the user asks how you're doing, your PnL or ROI.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -97,7 +97,7 @@
   {
     "name": "get_trade_history",
     "title": "Trade history and stats",
-    "description": "The user's fills over the last N days with stats per wallet: volume, realized PnL, fees (dreamcashFeesUsd is Dreamcash's part of them, the rest Hyperliquid's), net PnL, win rate over closing trades, best and worst trade, liquidations, a per-market breakdown and the latest fills (a fill's realizedPnlUsd is before its feeUsd). Use it to report how their trading went.",
+    "description": "The whole account's fills over the last N days with stats per wallet: every trade on it (the user's own, every AI's, yours too), not only yours. Volume, realized PnL, fees (dreamcashFeesUsd is Dreamcash's part of them, the rest Hyperliquid's), net PnL, win rate over closing trades, best and worst trade, liquidations, a per-market breakdown and the latest fills (a fill's realizedPnlUsd is before its feeUsd). Use it to report how the account's trading went; your own results are get_status's this_ai_trading.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -132,7 +132,7 @@
   {
     "name": "get_performance",
     "title": "Performance",
-    "description": "Account value at the start and end of a period, PnL and traded volume, per wallet: Hyperliquid's own portfolio figures, as the Dreamcash app shows them.",
+    "description": "The whole account's value at the start of a period and now, its PnL and traded volume, per wallet: Hyperliquid's own portfolio figures, as the Dreamcash app shows them. They hold every trade on the account (the user's own, every AI's, yours too), funding and the price moves of everything held, not only your trading: your own results are get_status's this_ai_trading.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
