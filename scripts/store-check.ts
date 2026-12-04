@@ -1,7 +1,7 @@
 // Runs the real OS password stores with throwaway keys (CI only; see
 // .github/workflows/stores.yml). Prints addresses, never a key.
 //   seal <store|file>  a new key lands there; read back, by a second process,
-//                      pending + adopt, delete; with a store, 0.3.4 meets it
+//                      pending + adopt, renewal + adopt or forget, delete; with a store, 0.3.4 meets it
 //   keep <file>        a sealed key left at <file> for a later step
 //   refuse <file>      <file>'s key won't open here: KeyUnreadable with the fix
 //   read <file>        prints the address <file> opens to (the second process)
@@ -14,11 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   adoptPendingKey,
+  adoptRenewalKey,
+  forgetRenewalKey,
   type KeyStore,
   KeyStoreRefused,
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
+  renewalKeyFile,
   storedAgentAccount,
   systemKeyStore,
 } from "../src/agentKey";
@@ -154,8 +157,21 @@ const sealCheck = async (expected: string) => {
     check("the store holds it", inStore(record));
     const pending = await newAgentAccount(pendingKeyFile(file), store);
     await adoptPendingKey(file, store);
-    const adopted = await recordOf(file);
     check("the adopted pending key reads", (await storedAgentAccount(file, store))?.address === pending.address);
+
+    // a renewal's new key: the agent's key once approved, or forgotten
+    const renewed = await recordOf(file);
+    const renewal = await newAgentAccount(renewalKeyFile(file), store);
+    await adoptRenewalKey(file, store);
+    check("the adopted renewal key reads", (await storedAgentAccount(file, store))?.address === renewal.address);
+    if (renewed.store !== "dpapi") check("the renewed key left the store", !inStore(renewed));
+    await newAgentAccount(renewalKeyFile(file), store);
+    const refused = await recordOf(renewalKeyFile(file));
+    await forgetRenewalKey(file, store);
+    check("a forgotten renewal key is gone", !existsSync(renewalKeyFile(file)) && (refused.store === "dpapi" || !inStore(refused)));
+    check("the agent's key still reads", (await storedAgentAccount(file, store))?.address === renewal.address);
+
+    const adopted = await recordOf(file);
     if (record.store !== "dpapi") {
       check("the replaced key left the store", !inStore(record));
       deleteFromStore(adopted);

@@ -140,6 +140,20 @@ your agent for. A key that is still there but can't be read (a locked keychain,
 another user) is not lost: the agent says how to make it readable, and asks
 for no link.
 
+### When its key runs out
+
+A key trades on its own for the days picked when it was approved. Three days
+before it runs out, the app sends a push and the agent's page shows
+**Renew**, and the agent's status says so too. Renewing picks how long the
+next key lasts (the last length by default) and never approves the old key
+again: on its next call, the package makes a new key on the agent's machine,
+kept where the old one is, and the main wallet's approval of it waits on the
+agent's page, in the same place and with the same limits. The page shows the
+new key's last 4 characters, and the agent says the same 4. Once approved,
+the package signs with the new key, and the old one stops working at
+Dreamcash. After a key runs out, the agent asks for each trade until it is
+renewed the same way. Renewing needs version 0.3.13 or later of this package.
+
 ### When you disconnected it
 
 Once you disconnect the agent in the app, its next call to Dreamcash finds
