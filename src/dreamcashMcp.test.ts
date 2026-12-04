@@ -17,6 +17,7 @@ import {
   AI_AGENT_TIMESTAMP_HEADER,
   AI_CLIENT_NAME_MAX_LENGTH,
   aiAgentRequestMessage,
+  RENEW_KEY_META,
 } from "./shared/constants";
 import {
   Client,
@@ -34,6 +35,7 @@ import {
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
+  renewalKeyFile,
   storedAgentAccount,
 } from "./agentKey";
 import {
@@ -44,6 +46,7 @@ import {
   tradeRequestToExecute,
   withExecution,
   withField,
+  withoutRenewSignal,
 } from "./dreamcashServer";
 import { signedFetch } from "./signedFetch";
 import toolDefinitions from "./toolDefinitions.json" with { type: "json" };
@@ -524,6 +527,21 @@ describe("the MCP an agent talks to", () => {
     const bodies: Record<string, unknown>[] = [];
     const spentCodes = new Set<string>();
     const calls: string[] = [];
+    // who signed each call
+    const signedBy: string[] = [];
+    // a renewal the user asked for by tapping Renew, as Dreamcash keeps it
+    const renewal: {
+      asked: boolean;
+      newKey?: string;
+      refuse?: string;
+      approveAfterStatusRead?: boolean;
+    } = { asked: false };
+    const approveRenewal = () => {
+      approved.clear();
+      if (renewal.newKey) approved.add(renewal.newKey);
+      renewal.asked = false;
+      renewal.newKey = undefined;
+    };
     const mcp = createMcpHandler(
       () => {
         const server = new McpServer({ name: "dreamcash", version: "0" });
@@ -533,6 +551,8 @@ describe("the MCP an agent talks to", () => {
             { description: name, inputSchema: z.object({}) },
             async () => ({
               content: [{ type: "text", text: JSON.stringify(answer) }],
+              ...(renewal.asked &&
+                !renewal.newKey && { _meta: { [RENEW_KEY_META]: true } }),
             }),
           );
         }
@@ -546,6 +566,56 @@ describe("the MCP an agent talks to", () => {
         const { pathname } = new URL(request.url);
         const signer = await signerOf(request.clone());
         calls.push(`${request.method} ${pathname}`);
+        signedBy.push(`${request.method} ${pathname} ${signer}`);
+        if (pathname === "/api/ai-agent/key-renewal") {
+          if (request.method === "GET") {
+            const status = approved.has(signer)
+              ? "approved"
+              : signer === renewal.newKey
+                ? "waiting"
+                : "ended";
+            if (renewal.approveAfterStatusRead) {
+              renewal.approveAfterStatusRead = false;
+              approveRenewal();
+            }
+            return Response.json({ status });
+          }
+          if (!approved.has(signer)) {
+            return new Response(null, { status: 401 });
+          }
+          const { agentAddress } = (await request.json()) as {
+            agentAddress: string;
+          };
+          // as Dreamcash does: only after Renew, and one new key at a time
+          const refusal =
+            renewal.refuse ??
+            (!renewal.asked
+              ? "key_renewal_not_asked"
+              : renewal.newKey && renewal.newKey !== agentAddress
+                ? "key_renewal_pending"
+                : undefined);
+          if (refusal) {
+            return Response.json(
+              {
+                message: "Refused.",
+                code: refusal,
+                error: {
+                  code: refusal,
+                  what_happened: "Refused.",
+                  what_to_do: "Tell the user.",
+                  can_retry: "no",
+                },
+              },
+              { status: 409 },
+            );
+          }
+          renewal.newKey = agentAddress;
+          return Response.json({
+            requestId: "renewal-1",
+            keyEnding: agentAddress.slice(-4).toLowerCase(),
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
+          });
+        }
         if (pathname === "/api/ai-agent/links/pair") {
           const body = (await request.json()) as { code: string };
           bodies.push(body);
@@ -595,8 +665,11 @@ describe("the MCP an agent talks to", () => {
       url: `http://127.0.0.1:${api.port}`,
       approved,
       calls,
+      signedBy,
       linkedKeys,
       bodies,
+      renewal,
+      approveRenewal,
       // the user disconnected this key in their app
       revoke: (key: string) => {
         approved.delete(key);
@@ -1208,5 +1281,117 @@ describe("the MCP an agent talks to", () => {
     expect(tradeRequestCalls()).toEqual([
       `GET /api/ai-connections/agent/trade-requests/${id}`,
     ]);
+  });
+
+  test("makes a new key once the user tapped Renew, keeps trading with the old one until the main wallet approves it, then signs with the new one", async () => {
+    const file = await keyFile();
+    const paired = await newAgentAccount(file);
+    const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+    dreamcash.approved.add(paired.address);
+    const { client, call } = await agentOf({
+      apiUrl: dreamcash.url,
+      keyFile: file,
+    });
+    expect((await call("get_account")).body).toEqual({ usd: 1 });
+    expect(await storedAgentAccount(renewalKeyFile(file))).toBeUndefined();
+
+    // the user tapped Renew: the next answer, whichever tool, asks for a key
+    dreamcash.renewal.asked = true;
+    const asked = (await client.callTool({
+      name: "get_account",
+      arguments: {},
+    })) as { content: { text: string }[]; _meta?: object };
+    const renewal = await storedAgentAccount(renewalKeyFile(file));
+    if (!renewal) throw new Error("no renewal key was made");
+    const ending = renewal.address.slice(-4).toLowerCase();
+    expect(JSON.parse(asked.content[0]?.text ?? "")).toEqual({
+      usd: 1,
+      new_key: {
+        new_key_ending: ending,
+        what_to_do: expect.stringContaining("switches to it by itself"),
+        tell_the_user: expect.stringContaining(`ends in ${ending}`),
+      },
+    });
+    expect(asked._meta).toBeUndefined();
+    expect(dreamcash.renewal.newKey).toBe(renewal.address);
+    expect(dreamcash.signedBy).toContain(
+      `POST /api/ai-agent/key-renewal ${paired.address}`,
+    );
+
+    // waiting for the main wallet: the old key trades, no second key is made
+    expect((await call("get_account")).body).toEqual({ usd: 1 });
+    expect((await storedAgentAccount(file))?.address).toBe(paired.address);
+    expect(
+      dreamcash.calls.filter(
+        (line) => line === "POST /api/ai-agent/key-renewal",
+      ),
+    ).toHaveLength(1);
+
+    dreamcash.approveRenewal();
+    dreamcash.signedBy.length = 0;
+    expect((await call("get_account")).body).toEqual({ usd: 1 });
+    expect((await storedAgentAccount(file))?.address).toBe(renewal.address);
+    expect(await storedAgentAccount(renewalKeyFile(file))).toBeUndefined();
+    expect(dreamcash.signedBy).toContain(`POST /mcp ${renewal.address}`);
+    expect(dreamcash.signedBy).not.toContain(`POST /mcp ${paired.address}`);
+  });
+
+  test("a key approved while a call went out with the old one: the agent calls again, with the new one", async () => {
+    const file = await keyFile();
+    const paired = await newAgentAccount(file);
+    const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+    dreamcash.approved.add(paired.address);
+    const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+    dreamcash.renewal.asked = true;
+    await call("get_account");
+    const renewal = await storedAgentAccount(renewalKeyFile(file));
+
+    dreamcash.renewal.approveAfterStatusRead = true;
+    expect(await call("get_account")).toMatchObject({
+      isError: true,
+      body: { error: { code: "key_renewed", can_retry: "yes" } },
+    });
+    expect((await storedAgentAccount(file))?.address).toBe(renewal?.address);
+    expect((await call("get_account")).body).toEqual({ usd: 1 });
+  });
+
+  test("forgets a new key Dreamcash refuses, or no longer waits on, and keeps the key it trades with", async () => {
+    const file = await keyFile();
+    const paired = await newAgentAccount(file);
+    const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+    dreamcash.approved.add(paired.address);
+    const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+
+    dreamcash.renewal.asked = true;
+    dreamcash.renewal.refuse = "key_renewal_pending";
+    expect((await call("get_account")).body).toEqual({
+      usd: 1,
+      new_key: {
+        error: expect.objectContaining({ code: "key_renewal_pending" }),
+      },
+    });
+    expect(await storedAgentAccount(renewalKeyFile(file))).toBeUndefined();
+
+    // a renewal key Dreamcash never heard of, e.g. its answer was lost
+    dreamcash.renewal.asked = false;
+    await newAgentAccount(renewalKeyFile(file));
+    expect((await call("get_account")).body).toEqual({ usd: 1 });
+    expect(await storedAgentAccount(renewalKeyFile(file))).toBeUndefined();
+    expect((await storedAgentAccount(file))?.address).toBe(paired.address);
+  });
+});
+
+describe("withoutRenewSignal", () => {
+  test("drops Dreamcash's renewal signal and keeps any other _meta", () => {
+    const content = [{ type: "text" as const, text: "{}" }];
+    expect(
+      withoutRenewSignal({ content, _meta: { [RENEW_KEY_META]: true } }),
+    ).toEqual({ content });
+    expect(
+      withoutRenewSignal({
+        content,
+        _meta: { [RENEW_KEY_META]: true, other: 1 },
+      }),
+    ).toEqual({ content, _meta: { other: 1 } });
   });
 });

@@ -20,6 +20,9 @@ export const defaultKeyFile = () =>
 /** A new pairing's key, until the user approves it; the paired key keeps working meanwhile */
 export const pendingKeyFile = (file: string) => `${file}.pending`;
 
+/** A renewal's new key, until the main wallet approves it; the key it renews trades meanwhile */
+export const renewalKeyFile = (file: string) => `${file}.renewal`;
+
 export type CommandOutcome = { code: number; stdout: string; stderr: string };
 /** Runs a command; a key only ever travels in `input` (stdin) or stdout, never in `args` */
 export type RunCommand = (
@@ -504,12 +507,28 @@ export const newAgentAccount = async (
   return account;
 };
 
-/** The user approved the pending key: it becomes the agent's key */
-export const adoptPendingKey = async (file: string, store = KEY_FILE_ONLY) => {
-  const pending = await readRecord(pendingKeyFile(file)).catch(() => undefined);
+/** A key file's key becomes the agent's key: a pairing's pending key, or a renewal's */
+const adoptKeyFile = async (from: string, file: string, store: KeyStore) => {
+  const adopted = await readRecord(from).catch(() => undefined);
   const replaced = await readRecord(file).catch(() => undefined);
-  await rename(pendingKeyFile(file), file);
-  if (replaced?.address !== pending?.address) {
+  await rename(from, file);
+  if (replaced?.address !== adopted?.address) {
     await forgetStoredCopy(replaced, store);
   }
+};
+
+/** The user approved the pending key: it becomes the agent's key */
+export const adoptPendingKey = (file: string, store = KEY_FILE_ONLY) =>
+  adoptKeyFile(pendingKeyFile(file), file, store);
+
+/** The main wallet approved the renewal's key: it becomes the agent's key */
+export const adoptRenewalKey = (file: string, store = KEY_FILE_ONLY) =>
+  adoptKeyFile(renewalKeyFile(file), file, store);
+
+/** A renewal key Dreamcash won't approve: gone from its file and its store */
+export const forgetRenewalKey = async (file: string, store = KEY_FILE_ONLY) => {
+  const renewal = renewalKeyFile(file);
+  const record = await readRecord(renewal).catch(() => undefined);
+  await rm(renewal, { force: true });
+  await forgetStoredCopy(record, store);
 };

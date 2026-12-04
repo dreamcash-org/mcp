@@ -64,6 +64,23 @@ export const AI_AGENT_KEY_VALID_DAYS = 30;
 /** The longest Hyperliquid lets an API wallet live */
 export const AI_AGENT_KEY_MAX_DAYS = 180;
 
+/** How close to its expiry an AI's key is offered renewal, and its user warned */
+export const AI_AGENT_KEY_RENEW_WITHIN_DAYS = 3;
+
+/**
+ * The last 4 characters of a key's address, lowercase: what the app and the
+ * agent both show of a new key, so the user can tell it's the same one
+ */
+export const keyAddressEnding = (address: string) =>
+  address.slice(-4).toLowerCase();
+
+/**
+ * The `_meta` field a tool answer to the Dreamcash MCP package carries once
+ * the user tapped Renew for its key: the package then makes a new key and
+ * asks for its approval
+ */
+export const RENEW_KEY_META = "xyz.dreamcash/renew_key";
+
 /** How long a trade request waits for the user or the agent's key */
 export const TRADE_REQUEST_TTL_MS = 15 * 60 * 1000;
 

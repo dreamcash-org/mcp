@@ -4,7 +4,7 @@ import type {
   TradeRequestCloids,
   TradeRequestToSign,
 } from "./shared/tradeRequest";
-import type { LocalAccount } from "viem";
+import type { Address, LocalAccount } from "viem";
 import { signedFetch } from "./signedFetch";
 
 export type TradeRequestStatus =
@@ -149,6 +149,20 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
         "POST",
         "/api/ai-agent/links/request",
         { clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH), limits },
+      ),
+    // the user tapped Renew: the new key's approval then waits in their app;
+    // signed by the key that trades now
+    renewKey: (newKey: Address) =>
+      call<{ requestId: string; keyEnding: string; expiresAt: string }>(
+        "POST",
+        "/api/ai-agent/key-renewal",
+        { agentAddress: newKey },
+      ),
+    // signed by the renewal's new key: whether the main wallet approved it
+    renewalStatus: () =>
+      call<{ status: "approved" | "waiting" | "ended" }>(
+        "GET",
+        "/api/ai-agent/key-renewal",
       ),
   };
 };

@@ -2,6 +2,8 @@ import {
   AI_REPLY_STYLE,
   DREAMCASH_APP_STORE_URL,
   DREAMCASH_PLAY_STORE_URL,
+  keyAddressEnding,
+  RENEW_KEY_META,
 } from "./shared/constants";
 import { createTradeRequestClients } from "./shared/tradeRequest";
 import {
@@ -30,11 +32,14 @@ import {
 } from "./agentApi";
 import {
   adoptPendingKey,
+  adoptRenewalKey,
+  forgetRenewalKey,
   type KeyStore,
   KeyStoreRefused,
   KeyUnreadable,
   newAgentAccount,
   pendingKeyFile,
+  renewalKeyFile,
   storedAgentAccount,
 } from "./agentKey";
 import { type AskedRequest, askedRequest } from "./agentSafety";
@@ -241,6 +246,35 @@ const USER_APPROVES_KEY: AgentGuidance = {
   what_to_do:
     "The user approves it in their Dreamcash app, which got a push for it: tell them, then call get_trade_request with request_id.",
   can_retry: "after_user_action",
+};
+
+const KEY_RENEWED: AgentGuidance = {
+  code: "key_renewed",
+  what_happened:
+    "The user approved this agent's new key while this call went out, signed by the key it replaced. Nothing was done.",
+  what_to_do: "Call it again: this Dreamcash MCP signs with the new key now.",
+  can_retry: "yes",
+};
+
+/** What the agent hears once it asked to renew its key with a new one */
+const renewalAsked = (keyEnding: string) => ({
+  new_key_ending: keyEnding,
+  what_to_do:
+    "Pass tell_the_user on to the user once, now. Keep using Dreamcash meanwhile: the current key works until the new one is approved, and this Dreamcash MCP switches to it by itself.",
+  tell_the_user: `I made a new key to renew my Dreamcash key. Approve it on my page in the Dreamcash app (Settings › Connected AI), and check the key shown there ends in ${keyEnding}.`,
+});
+
+/** Dreamcash asks this machine to make the new key the user's Renew is for */
+export const asksToRenewKey = (result: CallToolResult) =>
+  result._meta?.[RENEW_KEY_META] === true;
+
+/** The answer as the agent's client sees it: without Dreamcash's renewal signal */
+export const withoutRenewSignal = ({
+  _meta,
+  ...result
+}: CallToolResult): CallToolResult => {
+  const { [RENEW_KEY_META]: _signal, ...meta } = _meta ?? {};
+  return Object.keys(meta).length > 0 ? { ...result, _meta: meta } : result;
 };
 
 const unreachable = (error: unknown): AgentGuidance => ({
@@ -530,10 +564,13 @@ export const createDreamcashServer = ({
     },
   );
   const pendingFile = pendingKeyFile(keyFile);
+  const renewalFile = renewalKeyFile(keyFile);
   // the paired key
   let account: LocalAccount | undefined;
   // a new key waiting for the user to approve its pairing
   let pairingKey: LocalAccount | undefined;
+  // a new key the user's Renew asked for, until the main wallet approves it
+  let renewalKey: LocalAccount | undefined;
   let upstream: Client | undefined;
   // the client's tool list is out of date, and it must hear when that changes
   let toolsStale = true;
@@ -639,6 +676,64 @@ export const createDreamcashServer = ({
     } catch (error) {
       throw new KeyNotSaved(file, error);
     }
+  };
+
+  // Before each call: a renewal key the main wallet approved becomes this
+  // machine's key, since Dreamcash stops taking the key it replaced; one
+  // Dreamcash no longer waits on is forgotten. Unreachable changes nothing.
+  const settleRenewal = async () => {
+    renewalKey ??= await storedAgentAccount(renewalFile, keyStore).catch(
+      () => undefined,
+    );
+    if (!renewalKey) return undefined;
+    const status = await agentApi(apiUrl, renewalKey)
+      .renewalStatus()
+      .then(
+        (answer) => answer.status,
+        () => undefined,
+      );
+    if (status === "approved") {
+      await adoptRenewalKey(keyFile, keyStore).catch((error: unknown) => {
+        throw new KeyNotSaved(keyFile, error);
+      });
+      account = renewalKey;
+      renewalKey = undefined;
+      upstream = undefined;
+      disconnected = false;
+    } else if (status === "ended") {
+      await forgetRenewalKey(keyFile, keyStore).catch(() => {});
+      renewalKey = undefined;
+    }
+    return status;
+  };
+
+  // The user tapped Renew in their app: Dreamcash marks every answer until
+  // this machine names a new key, kept where a pairing's key would be and
+  // asked for by the key that trades now. The answer's `new_key` (beside
+  // get_status's own `key_renewal`) gives its last 4 characters, which the
+  // app shows beside the approval.
+  const renewIfAsked = async (
+    result: CallToolResult,
+    key: LocalAccount,
+  ): Promise<CallToolResult> => {
+    if (!asksToRenewKey(result)) return result;
+    let renewal: object;
+    try {
+      renewalKey ??= await freshAccount(renewalFile);
+      await agentApi(apiUrl, key).renewKey(renewalKey.address);
+      renewal = renewalAsked(keyAddressEnding(renewalKey.address));
+    } catch (error) {
+      // refused: this key will never be approved
+      if (error instanceof AgentApiError) {
+        await forgetRenewalKey(keyFile, keyStore).catch(() => {});
+        renewalKey = undefined;
+      }
+      renewal = { error: guidanceFor(error) };
+    }
+    return withoutRenewSignal({
+      ...result,
+      content: withField(result.content, "new_key", renewal),
+    });
   };
 
   // Paired: the pending key becomes this machine's key
@@ -847,6 +942,7 @@ export const createDreamcashServer = ({
   };
 
   server.setRequestHandler("tools/list", async () => {
+    await settleRenewal().catch(() => undefined);
     const tools = await linked()
       .then((client) => client?.listTools())
       .then((listed) => listed?.tools as Tool[] | undefined)
@@ -870,37 +966,48 @@ export const createDreamcashServer = ({
     try {
       if (name === CONNECT_TOOL.name) return await connect(args);
 
+      await settleRenewal();
       const client = await linked();
-      if (!client || !account) {
+      const key = account;
+      if (!client || !key) {
         return disconnected ? await approveByLink() : failure(NOT_CONNECTED);
       }
       // a key the user approved just now: the client's list lacks its tools
       if (toolsStale) await toolsChanged();
       const { result, toExecute, executed } = await callAndCarryOut(
         client,
-        account,
+        key,
         name,
         args,
       );
       const legs =
         toExecute && legsFromFill(toExecute.id, toExecute.asked, executed);
-      if (!legs) return result;
+      if (!legs) return await renewIfAsked(result, key);
       const legsSet =
         "problem" in legs
           ? { set: false, warning: legs.problem }
-          : await callAndCarryOut(client, account, SET_LEGS_TOOL, legs.call)
+          : await callAndCarryOut(client, key, SET_LEGS_TOOL, legs.call)
               .then((set) => legsSetBy(legs.call, set.result))
               .catch((error: unknown) => ({
                 set: false,
                 error: guidanceFor(error),
                 warning: LEGS_NOT_SET,
               }));
-      return {
-        ...result,
-        content: withField(result.content, "legs_from_fill", legsSet),
-      };
+      return await renewIfAsked(
+        {
+          ...result,
+          content: withField(result.content, "legs_from_fill", legsSet),
+        },
+        key,
+      );
     } catch (error) {
       if (!isUnauthorized(error)) return failure(guidanceFor(error));
+      // the renewal's key was approved while this call went out
+      const renewed = await settleRenewal().then(
+        (status) => status === "approved",
+        () => false,
+      );
+      if (renewed) return failure(KEY_RENEWED);
       // revoked while this server ran: recovery starts in this same answer
       await markDisconnected();
       return approveByLink().catch((linkError: unknown) =>
