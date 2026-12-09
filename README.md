@@ -16,7 +16,7 @@ https://api.dreamcash.xyz/mcp
 ```
 
 When it asks you to sign in, enter the 6-character code the Dreamcash app
-shows under **Settings › Connected AI**. Your AI can then read your account
+shows under **Settings › AI agents › Connect new agent**. Your AI can then read your account
 and markets and ask for trades, each one approved by you in the app. You need
 a Dreamcash account, made in the Dreamcash app for
 [iPhone](https://apps.apple.com/app/id6748916424) or
@@ -24,18 +24,26 @@ a Dreamcash account, made in the Dreamcash app for
 
 ## Trading on its own
 
-This package is how an agent trades on its own. You don't install it
-yourself: once the connector is added, ask your agent to trade on its own.
-If it can run commands on a computer of its own (Grok Bot, Claude Code,
-Codex, Hermes, OpenClaw), the connector hands it a one-time code, and it
-starts this package (`npx -y @dreamcash-org/mcp@latest`) and pairs it with
-that code. There is nothing for you to type.
+This package is how an agent trades on its own. You add it next to the
+connector, never in its place: the connector keeps working, and the package
+is a second, separate connection you create on purpose.
 
-Then open the Dreamcash app: the new connection says which of your
-connections set it up. Pick its limits (they start at $50 per order, 3x
-leverage and $250 a day, or at the budget and leverage you gave your agent)
-and how many days its key lasts, and approve its key with your main wallet.
-Until you do, each trade still waits for you.
+If your agent can run commands on a computer of its own (Grok Bot, OpenAI's
+Dot, Claude Code, Codex, Hermes, OpenClaw), ask it to trade on its own. It
+tells you to connect it again from the app:
+
+1. In the Dreamcash app, open **Settings › AI agents › Connect new agent**
+   and tap **Copy message**, then send it to your agent.
+2. Tap **Get code** and give your agent the 6-character code. It works once,
+   expires in minutes and connects only the agent you give it to.
+3. The agent starts this package (`npx -y @dreamcash-org/mcp@latest`) and
+   connects it with the code.
+4. In the app, set its limits (max leverage, max size per trade, max size per
+   day) and choose **Agent skips approvals**; your main wallet approves the
+   agent's key for the days you pick.
+
+Until you do, each trade still waits for you. You can turn it off, or
+disconnect the agent, any time from its page.
 
 ## What your agent can do
 
@@ -114,14 +122,14 @@ isn't found, use its full path, which `which npx` prints in your terminal
 
 ## Connect the package to your account
 
-An agent the connector set up is connected already. Otherwise:
+Trading on its own above is the usual way. To connect the package by hand:
 
-1. In the Dreamcash app, open **Settings › Connected AI**. It shows a
-   6-character code, valid for 10 minutes.
+1. In the Dreamcash app, open **Settings › AI agents › Connect new agent**.
+   It shows a 6-character code, valid for 10 minutes.
 2. Tell your agent to connect to Dreamcash with that code. It's connected
-   at once, and the app lists it under Connected AI.
-3. To let it trade on its own, open it in Connected AI and approve its key
-   with your main wallet, as above.
+   at once, and the app lists it under AI agents.
+3. To let it trade on its own, choose **Agent skips approvals** for it and
+   approve its key with your main wallet, as above.
 
 Or, without a code: ask your agent to connect to Dreamcash. It answers with an
 approval link (or your agent app opens it for you). Open it on the phone with
@@ -214,7 +222,7 @@ error to retry.
   to trade on its own.
 - **What the agent sees**: the balances, positions and history of every
   wallet in your Dreamcash account.
-- **To disconnect** it, swipe it away in Connected AI: the app also revokes
+- **To disconnect** it, swipe it away in AI agents: the app also revokes
   its key on Hyperliquid when it trades on its own. Deleting `agent-key.json`
   disconnects this machine too (connecting again then starts with an
   approval link). Pairing again makes a new key, recorded in
@@ -230,7 +238,7 @@ error to retry.
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
 | `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, `tell_the_user` says how to open it: usually start the agent from your logged-in desktop session (the store is locked over SSH and before you log in), or on macOS unlock the keychain first (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
 | The agent can't find the Dreamcash tools (`Tool ... was not found`), or can't trade on its own | Tell the agent to remove the Dreamcash MCP server and add it again with `npx -y @dreamcash-org/mcp@latest`, then restart the agent. Some clients keep an old tool list, or run an old version npx has cached. Trading on its own works only through this server, not through Dreamcash's hosted connector. |
-| `code_invalid` | The code expired or was used: read the one the app shows now (Settings › Connected AI) and give it to the agent. |
+| `code_invalid` | The code expired or was used: read the one the app shows now (Settings › AI agents) and give it to the agent. |
 | `update_required` | Run the server as `npx -y @dreamcash-org/mcp@latest` once (npx may keep using a version it already downloaded), then restart the agent. |
 
 ## Settings

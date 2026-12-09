@@ -880,7 +880,7 @@ describe("the MCP an agent talks to", () => {
     // a Dreamcash that gives no link leaves the code
     expect((await call("connect_dreamcash")).body).toMatchObject({
       connected: false,
-      next_step: expect.stringContaining("Settings › Connected AI"),
+      next_step: expect.stringContaining("Settings › AI agents › Connect new agent"),
     });
 
     const wrong = await call("connect_dreamcash", { code: "AAAAAA" });

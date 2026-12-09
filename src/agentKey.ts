@@ -222,7 +222,7 @@ const keychain = ({ run, service, env }: KeyStore): Vault => {
       if (outcome.code === 0) return outcome.stdout.trim();
       if (outcome.code === KEYCHAIN_ITEM_NOT_FOUND) {
         throw new KeyStoreRefused(
-          `The macOS keychain no longer holds this agent's key (item "${service}", account ${address}): it was deleted, e.g. in Keychain Access. If it's gone for good, connect again with a new code from the Dreamcash app (Settings › Connected AI).`,
+          `The macOS keychain no longer holds this agent's key (item "${service}", account ${address}): it was deleted, e.g. in Keychain Access. If it's gone for good, connect again with a new code from the Dreamcash app (Settings › AI agents › Connect new agent).`,
         );
       }
       throw new KeyStoreRefused(
@@ -289,7 +289,7 @@ const secretService = ({ run, service, env }: KeyStore): Vault => {
       if (outcome.code === 0 && privateKey) return privateKey;
       // secret-tool answers a missing key and a locked keyring alike
       throw new KeyStoreRefused(
-        `The keyring doesn't give back this agent's key (${failed("secret-tool", outcome).message}). It unlocks when you log in to this machine's desktop, not over SSH or in a background service. Start the agent from your logged-in desktop session. If the key was deleted from the keyring, connect again with a new code from the Dreamcash app (Settings › Connected AI).`,
+        `The keyring doesn't give back this agent's key (${failed("secret-tool", outcome).message}). It unlocks when you log in to this machine's desktop, not over SSH or in a background service. Start the agent from your logged-in desktop session. If the key was deleted from the keyring, connect again with a new code from the Dreamcash app (Settings › AI agents › Connect new agent).`,
       );
     },
     forget: async ({ address }) => {
