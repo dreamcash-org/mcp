@@ -2,7 +2,15 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { PlanStep, TradePlan } from "./shared/hyperliquidOrders";
 import { ApiRequestError, HttpRequestError } from "@nktkas/hyperliquid";
-import type { AgentTradeRequest } from "./agentApi";
+import { createL1ActionHash } from "@nktkas/hyperliquid/signing";
+import { recoverTypedDataAddress, serializeSignature } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import {
+  AgentApiError,
+  type AgentSendBody,
+  type AgentTradeRequest,
+} from "./agentApi";
+import { createAgentRelayClients } from "./agentRelayTransport";
 import {
   type AskedRequest,
   askedRequest,
@@ -872,5 +880,358 @@ describe("fields the server fills in", () => {
       leverage: 1,
       takeProfitPrice: undefined,
     });
+  });
+});
+
+describe("parallel deduplicated safety reads", () => {
+  test("checks a HIP-3 close in 2 round trips (5 unique calls, not 9 sequential)", async () => {
+    const freshKey = "0x00000000000000000000000000000000000000b1" as const;
+    const calls: { method: string; start: number }[] = [];
+    const t0 = performance.now();
+    const delay = 40;
+    const timed =
+      <T>(method: string, value: T) =>
+      async () => {
+        calls.push({ method, start: performance.now() - t0 });
+        await new Promise((r) => setTimeout(r, delay));
+        return value;
+      };
+
+    const timedInfo = {
+      userRole: timed("userRole", { role: "agent", data: { user: WALLET } }),
+      perpDexs: timed("perpDexs", [null, { name: "xyz" }]),
+      meta: timed("meta", {
+        universe: Array.from({ length: 53 }, (_, i) => ({
+          name: i === 52 ? "xyz:SP500" : `xyz:M${i}`,
+        })),
+      }),
+      allMids: timed("allMids", { "xyz:SP500": "7100" }),
+      clearinghouseState: timed("clearinghouseState", {
+        assetPositions: [{ position: { coin: "xyz:SP500", szi: "0.027" } }],
+      }),
+      spotMeta: timed("spotMeta", { tokens: [], universe: [] }),
+      orderStatus: timed("orderStatus", { status: "unknownOid" }),
+    };
+
+    const asked = askedRequest("request_close_position", {
+      market: "xyz:SP500",
+      percent: 100,
+    }) as AskedRequest;
+    const plan: TradePlan = {
+      steps: [
+        orderStep(
+          [limit(110_052, false, "7064.1", "0.027", true)],
+          "xyz:SP500",
+        ),
+      ],
+    };
+
+    const elapsed0 = performance.now();
+    await checkAgentRequest({
+      claimed: {
+        ...pending,
+        kind: "CLOSE",
+        market: "xyz:SP500",
+        params: { percent: 100, slippagePct: 1 },
+        plan,
+      },
+      asked,
+      agentAddress: freshKey,
+      info: timedInfo as never,
+    });
+    const elapsed = performance.now() - elapsed0;
+
+    // Exactly 5 unique reads (1 each), never 9
+    const counts = Object.fromEntries(
+      ["userRole", "perpDexs", "meta", "allMids", "clearinghouseState"].map(
+        (m) => [m, calls.filter((c) => c.method === m).length],
+      ),
+    );
+    expect(counts).toEqual({
+      userRole: 1,
+      perpDexs: 1,
+      meta: 1,
+      allMids: 1,
+      clearinghouseState: 1,
+    });
+    // 2 parallel waves (~80ms), far below 5*40=200ms sequential or 9*40=360ms
+    expect(elapsed).toBeLessThan(delay * 3.5);
+  });
+});
+
+describe("time budget", () => {
+  test("gives up before signing, aborts reads, and reports notSent when pre-sign check exceeds its budget", async () => {
+    const freshKey = "0x00000000000000000000000000000000000000b2" as const;
+    let aborted = false;
+    const slowInfo = {
+      ...info,
+      userRole: async (_params: unknown, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(signal.reason ?? new Error("aborted"));
+          });
+        }),
+    };
+    const api = fakeApi(["PENDING", "FAILED"]);
+    const exchange = { cancel: mock(async () => ({ status: "ok" })) };
+
+    const outcome = await executeTradeRequest({
+      id: ID,
+      asked: askedCancel,
+      agentAddress: freshKey,
+      api: api as never,
+      info: slowInfo as never,
+      exchange: exchange as never,
+      budgetMs: 20_000,
+      preSignBudgetMs: 60,
+      sleep: async () => undefined,
+    });
+
+    expect(aborted).toBe(true);
+    expect(exchange.cancel).not.toHaveBeenCalled();
+    expect(api.notSent).toHaveBeenCalledWith(
+      ID,
+      expect.stringContaining("timed out"),
+    );
+    expect(outcome.refused).toContain("timed out");
+    expect(outcome.request.status).toBe("FAILED");
+  });
+
+  test("reports notSent without signing when total budget is already exhausted after claim", async () => {
+    const api = fakeApi(["PENDING", "FAILED"]);
+    const exchange = { cancel: mock(async () => ({ status: "ok" })) };
+
+    const outcome = await executeTradeRequest({
+      id: ID,
+      asked: askedCancel,
+      agentAddress: KEY,
+      api: api as never,
+      info: info as never,
+      exchange: exchange as never,
+      budgetMs: 1_000,
+      sleep: async () => undefined,
+    });
+
+    expect(exchange.cancel).not.toHaveBeenCalled();
+    expect(api.notSent).toHaveBeenCalledWith(
+      ID,
+      expect.stringContaining("ran out of time before signing"),
+    );
+    expect(outcome.refused).toContain("ran out of time before signing");
+  });
+});
+
+describe("agentRelayTransport", () => {
+  test("signs locally and relays info and multi-step exchange calls through the API without leaking keys", async () => {
+    const agent = privateKeyToAccount(generatePrivateKey());
+    const infoPayloads: Record<string, unknown>[] = [];
+    const sendBodies: AgentSendBody[] = [];
+
+    const plan: TradePlan = {
+      steps: [
+        step({
+          method: "updateLeverage",
+          params: { asset: 110_001, isCross: false, leverage: 2 },
+          role: "setup",
+        }),
+        orderStep([limit(110_001, true, "182", "1")], "xyz:NVDA"),
+      ],
+    };
+    const asked = askedRequest("request_order", {
+      market: "xyz:NVDA",
+      side: "long",
+      size_usd: 180,
+      leverage: 2,
+    }) as AskedRequest;
+    const claimedReq = {
+      ...pending,
+      kind: "ORDER" as const,
+      market: "xyz:NVDA",
+      params: {
+        side: "long" as const,
+        sizeUsd: 180,
+        orderType: "market" as const,
+        leverage: 2,
+        reduceOnly: false,
+        slippagePct: 1,
+      },
+      status: "CLAIMED" as const,
+      plan,
+      expiresAfter: Date.now() + 60_000,
+    };
+
+    const relayApi = {
+      get: mock(async () =>
+        sendBodies.length > 0
+          ? { ...claimedReq, status: "EXECUTED" as const }
+          : { ...claimedReq, status: "PENDING" as const },
+      ),
+      claim: mock(async () => claimedReq),
+      sent: mock(async () => ({ status: "CLAIMED" as const })),
+      notSent: mock(async () => ({ status: "FAILED" as const })),
+      hlInfo: mock(async (_id: string, payload: Record<string, unknown>) => {
+        infoPayloads.push(payload);
+        switch (payload.type) {
+          case "userRole":
+            return { role: "agent", data: { user: WALLET } };
+          case "perpDexs":
+            return [null, { name: "xyz" }];
+          case "meta":
+            return {
+              universe:
+                payload.dex === "xyz"
+                  ? [{ name: "xyz:TSLA" }, { name: "xyz:NVDA" }]
+                  : [{ name: "BTC" }],
+            };
+          case "allMids":
+            return payload.dex === "xyz"
+              ? { "xyz:NVDA": "180" }
+              : { BTC: "100000" };
+          case "clearinghouseState":
+            return {
+              assetPositions: [{ position: { coin: "xyz:NVDA", szi: "1" } }],
+            };
+          default:
+            throw new Error(`unexpected info type ${String(payload.type)}`);
+        }
+      }),
+      hlSend: mock(async (_id: string, body: AgentSendBody) => {
+        sendBodies.push(body);
+        if (body.stepIndex === 0) {
+          return { status: "ok", response: { type: "default" } };
+        }
+        return {
+          status: "ok",
+          response: {
+            type: "order",
+            data: {
+              statuses: [{ filled: { totalSz: "1", avgPx: "180", oid: 55 } }],
+            },
+          },
+        };
+      }),
+    };
+
+    const { info: relayInfo, exchangeSignedBy } = createAgentRelayClients(
+      relayApi as never,
+      ID,
+    );
+    const outcome = await executeTradeRequest({
+      id: ID,
+      asked,
+      agentAddress: agent.address,
+      api: relayApi as never,
+      info: relayInfo,
+      exchange: exchangeSignedBy(agent),
+      sleep: async () => undefined,
+    });
+
+    expect(outcome.request.status).toBe("EXECUTED");
+    expect(infoPayloads.map((p) => p.type).sort()).toEqual([
+      "allMids",
+      "meta",
+      "perpDexs",
+      "userRole",
+    ]);
+    expect(sendBodies).toHaveLength(2);
+    expect(sendBodies.map((b) => b.stepIndex)).toEqual([0, 1]);
+
+    // Verify exact allowed keys and cryptographic signer of every relayed step
+    for (const sent of sendBodies) {
+      expect(Object.keys(sent).sort()).toEqual([
+        "action",
+        "expiresAfter",
+        "nonce",
+        "signature",
+        "stepIndex",
+      ]);
+      const connectionId = createL1ActionHash({
+        action: sent.action,
+        nonce: sent.nonce,
+        expiresAfter: sent.expiresAfter,
+      });
+      const signer = await recoverTypedDataAddress({
+        domain: {
+          name: "Exchange",
+          version: "1",
+          chainId: 1337,
+          verifyingContract: "0x0000000000000000000000000000000000000000",
+        },
+        types: {
+          Agent: [
+            { name: "source", type: "string" },
+            { name: "connectionId", type: "bytes32" },
+          ],
+        },
+        primaryType: "Agent",
+        message: { source: "a", connectionId },
+        signature: serializeSignature({
+          r: sent.signature.r,
+          s: sent.signature.s,
+          v: BigInt(sent.signature.v),
+        }),
+      });
+      expect(signer.toLowerCase()).toBe(agent.address.toLowerCase());
+    }
+  });
+
+  test("treats 4xx relay refusal as notSent and 502 exchange_answer_lost as unknown outcome", async () => {
+    const agent = privateKeyToAccount(generatePrivateKey());
+    const baseApi = (sendErr: Error) => {
+      const api = fakeApi(["PENDING", "CLAIMED", "UNKNOWN"]);
+      return {
+        ...api,
+        hlInfo: mock(async (_id: string, payload: Record<string, unknown>) => {
+          if (payload.type === "userRole") {
+            return { role: "agent", data: { user: WALLET } };
+          }
+          if (payload.type === "meta") return { universe: [{ name: "BTC" }] };
+          return {};
+        }),
+        hlSend: mock(async () => {
+          throw sendErr;
+        }),
+      };
+    };
+
+    const refusedApi = baseApi(
+      new AgentApiError("action mismatch", 409, "action_mismatch"),
+    );
+    const refusedClients = createAgentRelayClients(refusedApi as never, ID);
+    await executeTradeRequest({
+      id: ID,
+      asked: askedCancel,
+      agentAddress: agent.address,
+      api: refusedApi as never,
+      info: refusedClients.info,
+      exchange: refusedClients.exchangeSignedBy(agent),
+      sleep: async () => undefined,
+    });
+    expect(refusedApi.notSent).toHaveBeenCalledWith(
+      ID,
+      expect.stringContaining("action mismatch"),
+    );
+
+    const lostApi = baseApi(
+      new AgentApiError(
+        "Hyperliquid's answer was lost",
+        502,
+        "exchange_answer_lost",
+      ),
+    );
+    const lostClients = createAgentRelayClients(lostApi as never, ID);
+    const lostOutcome = await executeTradeRequest({
+      id: ID,
+      asked: askedCancel,
+      agentAddress: agent.address,
+      api: lostApi as never,
+      info: lostClients.info,
+      exchange: lostClients.exchangeSignedBy(agent),
+      sleep: async () => undefined,
+    });
+    expect(lostApi.notSent).not.toHaveBeenCalled();
+    expect(lostApi.sent).not.toHaveBeenCalled();
+    expect(lostOutcome.request.status).toBe("UNKNOWN");
   });
 });

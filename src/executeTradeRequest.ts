@@ -10,8 +10,13 @@ import { messageOf, sleep as defaultSleep } from "./util";
 type Info = Parameters<typeof checkAgentRequest>[0]["info"];
 type Exchange = Parameters<typeof executeTradePlan>[1];
 
-const OUTCOME_WAIT_MS = 25_000;
+export const DEFAULT_TRADE_BUDGET_MS = 30_000;
+export const PRE_SIGN_BUDGET_MS = 12_000;
+export const OUTCOME_WAIT_MS = 12_000;
 const OUTCOME_POLL_MS = 1_500;
+const MIN_SEND_BUDGET_MS = 3_000;
+const REPORT_RESERVE_MS = 4_000;
+const FINAL_READ_RESERVE_MS = 2_000;
 
 /** The request approves the key itself: only the user signs that, at its confirm_url */
 export class KeyApprovalRequest extends Error {}
@@ -24,12 +29,34 @@ export type ExecutedTradeRequest = {
   followUpProblem?: string;
 };
 
+const runWithinBudget = async <T>(
+  budgetMs: number,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> => {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(
+        `timed out after ${Math.ceil(budgetMs / 1000)}s before signing`,
+      );
+      controller.abort(error);
+      reject(error);
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([work(controller.signal), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
+
 /**
  * Carries out the trade request the agent's own call made, with its key:
  * claims it (the API builds the plan from prices now, within the user's
  * limits, and lets one claim through), checks the request and plan are what
- * the call asked for, signs and sends it once, then waits for the outcome
- * Hyperliquid shows.
+ * the call asked for within a strict pre-sign budget, signs locally and sends
+ * once, then waits for the outcome Hyperliquid shows.
  */
 export const executeTradeRequest = async ({
   id,
@@ -38,6 +65,10 @@ export const executeTradeRequest = async ({
   api,
   info,
   exchange,
+  budgetMs = DEFAULT_TRADE_BUDGET_MS,
+  preSignBudgetMs = PRE_SIGN_BUDGET_MS,
+  outcomeWaitMs = OUTCOME_WAIT_MS,
+  now = Date.now,
   sleep = defaultSleep,
 }: {
   id: string;
@@ -46,18 +77,42 @@ export const executeTradeRequest = async ({
   api: AgentApi;
   info: Info;
   exchange: Exchange;
+  budgetMs?: number;
+  preSignBudgetMs?: number;
+  outcomeWaitMs?: number;
+  now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
 }): Promise<ExecutedTradeRequest> => {
+  const totalDeadline = now() + budgetMs;
   const request = await api.get(id);
   if (request.status !== "PENDING") return { request };
   if (request.kind === "APPROVE_AGENT") throw new KeyApprovalRequest();
   const claimed = await api.claim(id);
-  const refused = await checkAgentRequest({
-    claimed,
-    asked,
-    agentAddress,
-    info,
-  }).then(
+
+  const reportUnsent = async (
+    refused: string,
+  ): Promise<ExecutedTradeRequest> => {
+    await api.notSent(id, refused).catch(() => undefined);
+    return { request: await api.get(id).catch(() => claimed), refused };
+  };
+
+  const checkBudgetMs = Math.min(
+    preSignBudgetMs,
+    totalDeadline - now() - MIN_SEND_BUDGET_MS - REPORT_RESERVE_MS,
+  );
+  if (checkBudgetMs <= 0) {
+    return reportUnsent("your Dreamcash MCP ran out of time before signing");
+  }
+
+  const refused = await runWithinBudget(checkBudgetMs, (signal) =>
+    checkAgentRequest({
+      claimed,
+      asked,
+      agentAddress,
+      info,
+      signal,
+    }),
+  ).then(
     () => undefined,
     (error: unknown) =>
       error instanceof UnsafePlanError
@@ -66,8 +121,12 @@ export const executeTradeRequest = async ({
   );
   if (refused) {
     // nothing was signed
-    await api.notSent(id, refused).catch(() => undefined);
-    return { request: await api.get(id).catch(() => claimed), refused };
+    return reportUnsent(refused);
+  }
+
+  if (totalDeadline - now() < MIN_SEND_BUDGET_MS) {
+    // nothing was signed
+    return reportUnsent("your Dreamcash MCP ran out of time before signing");
   }
 
   // from here something may reach Hyperliquid: only its own refusal says
@@ -89,11 +148,17 @@ export const executeTradeRequest = async ({
     if (execution.accepted) await api.sent(id).catch(() => undefined);
   }
 
-  // a read that fails leaves it claimed: the agent reads it again later
-  const deadline = Date.now() + OUTCOME_WAIT_MS;
-  let current: AgentTradeRequest = claimed;
-  while (current.status === "CLAIMED" && Date.now() < deadline) {
-    await sleep(OUTCOME_POLL_MS);
+  // Read once right away (a relayed refusal, margin change or immediate fill is
+  // already settled), then poll while claimed within the remaining tool budget.
+  const outcomeDeadline = Math.min(
+    now() + outcomeWaitMs,
+    totalDeadline - FINAL_READ_RESERVE_MS,
+  );
+  let current: AgentTradeRequest = await api.get(id).catch(() => claimed);
+  while (current.status === "CLAIMED" && now() < outcomeDeadline) {
+    const remaining = outcomeDeadline - now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(OUTCOME_POLL_MS, remaining));
     const read = await api.get(id).catch(() => undefined);
     if (!read) break;
     current = read;

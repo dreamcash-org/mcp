@@ -5,7 +5,6 @@ import {
   keyAddressEnding,
   RENEW_KEY_META,
 } from "./shared/constants";
-import { createTradeRequestClients } from "./shared/tradeRequest";
 import {
   Client,
   ProtocolError,
@@ -42,6 +41,7 @@ import {
   renewalKeyFile,
   storedAgentAccount,
 } from "./agentKey";
+import { createAgentRelayClients } from "./agentRelayTransport";
 import { type AskedRequest, askedRequest } from "./agentSafety";
 import { executeTradeRequest, KeyApprovalRequest } from "./executeTradeRequest";
 import { signedFetch } from "./signedFetch";
@@ -868,20 +868,29 @@ export const createDreamcashServer = ({
     }
   };
 
+  // Bound the whole tool call well under a client's ~50s tool timeout so the
+  // package always answers (and reports notSent if out of time before signing).
+  const TOOL_CALL_BUDGET_MS = 35_000;
+  const FILL_TOTALS_MIN_REMAINING_MS = 2_500;
+  const LEGS_MIN_REMAINING_MS = 5_000;
+
   const executeWithKey = async (
     id: string,
     asked: AskedRequest,
     key: LocalAccount,
+    deadlineAt: number,
   ) => {
-    const { info, exchangeSignedBy } = createTradeRequestClients();
+    const api = agentApi(apiUrl, key);
+    const { info, exchangeSignedBy } = createAgentRelayClients(api, id);
     try {
       const outcome = await executeTradeRequest({
         id,
         asked,
         agentAddress: key.address,
-        api: agentApi(apiUrl, key),
+        api,
         info,
         exchange: exchangeSignedBy(key),
+        budgetMs: Math.max(0, deadlineAt - Date.now()),
       });
       const status = outcome.request.status.toLowerCase();
       return {
@@ -909,6 +918,7 @@ export const createDreamcashServer = ({
     key: LocalAccount,
     name: string,
     args: Record<string, unknown>,
+    deadlineAt: number,
   ) => {
     const result = (await client.callTool({
       name,
@@ -916,11 +926,18 @@ export const createDreamcashServer = ({
     })) as CallToolResult;
     const toExecute = tradeRequestToExecute(name, args, result);
     if (!toExecute) return { result };
-    const executed = await executeWithKey(toExecute.id, toExecute.asked, key);
+    const executed = await executeWithKey(
+      toExecute.id,
+      toExecute.asked,
+      key,
+      deadlineAt,
+    );
     // read back once: the answer that placed a trade also says what it
     // came to; a failed read leaves that out, never the answer
     const totals =
-      "status" in executed && executed.status === "executed"
+      "status" in executed &&
+      executed.status === "executed" &&
+      deadlineAt - Date.now() >= FILL_TOTALS_MIN_REMAINING_MS
         ? await client
             .callTool({
               name: "get_trade_request",
@@ -962,6 +979,7 @@ export const createDreamcashServer = ({
   });
 
   server.setRequestHandler("tools/call", async (request) => {
+    const callDeadline = Date.now() + TOOL_CALL_BUDGET_MS;
     const { name, arguments: args = {} } = request.params;
     try {
       if (name === CONNECT_TOOL.name) return await connect(args);
@@ -979,6 +997,7 @@ export const createDreamcashServer = ({
         key,
         name,
         args,
+        callDeadline,
       );
       const legs =
         toExecute && legsFromFill(toExecute.id, toExecute.asked, executed);
@@ -986,13 +1005,21 @@ export const createDreamcashServer = ({
       const legsSet =
         "problem" in legs
           ? { set: false, warning: legs.problem }
-          : await callAndCarryOut(client, key, SET_LEGS_TOOL, legs.call)
-              .then((set) => legsSetBy(legs.call, set.result))
-              .catch((error: unknown) => ({
-                set: false,
-                error: guidanceFor(error),
-                warning: LEGS_NOT_SET,
-              }));
+          : callDeadline - Date.now() < LEGS_MIN_REMAINING_MS
+            ? { set: false, warning: LEGS_NOT_SET }
+            : await callAndCarryOut(
+                client,
+                key,
+                SET_LEGS_TOOL,
+                legs.call,
+                callDeadline,
+              )
+                .then((set) => legsSetBy(legs.call, set.result))
+                .catch((error: unknown) => ({
+                  set: false,
+                  error: guidanceFor(error),
+                  warning: LEGS_NOT_SET,
+                }));
       return await renewIfAsked(
         {
           ...result,

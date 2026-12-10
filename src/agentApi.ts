@@ -84,6 +84,16 @@ export const checkedApiUrl = (value: string) => {
   return url.href;
 };
 
+const API_CALL_TIMEOUT_MS = 10_000;
+
+export type AgentSendBody = {
+  stepIndex: number;
+  action: Record<string, unknown>;
+  nonce: number;
+  signature: { r: `0x${string}`; s: `0x${string}`; v: 27 | 28 };
+  expiresAfter: number;
+};
+
 /** The Dreamcash API as the agent's key calls it, every call signed */
 export const agentApi = (baseUrl: string, account: LocalAccount) => {
   const send = signedFetch(account);
@@ -91,11 +101,17 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
     method: "GET" | "POST",
     path: string,
     body?: object,
+    signal?: AbortSignal,
   ): Promise<Answer> => {
+    const timeout = AbortSignal.timeout(API_CALL_TIMEOUT_MS);
+    const effectiveSignal = signal
+      ? AbortSignal.any([signal, timeout])
+      : timeout;
     const response = await send(new URL(path, baseUrl), {
       method,
       headers: body ? { "content-type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
+      signal: effectiveSignal,
     });
     // an empty or `null` body reads as no details
     const answer = ((await response.json().catch(() => undefined)) ?? {}) as {
@@ -117,25 +133,36 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
     `/api/ai-connections/agent/trade-requests/${encodeURIComponent(id)}${action}`;
 
   return {
-    get: (id: string) => call<AgentTradeRequest>("GET", tradeRequest(id)),
-    claim: (id: string) =>
+    get: (id: string, signal?: AbortSignal) =>
+      call<AgentTradeRequest>("GET", tradeRequest(id), undefined, signal),
+    claim: (id: string, signal?: AbortSignal) =>
       call<AgentTradeRequest & { plan: TradePlan; expiresAfter: number }>(
         "POST",
         tradeRequest(id, "/claim"),
         {},
+        signal,
       ),
-    sent: (id: string) =>
+    sent: (id: string, signal?: AbortSignal) =>
       call<{ status: TradeRequestStatus }>(
         "POST",
         tradeRequest(id, "/sent"),
         {},
+        signal,
       ),
-    notSent: (id: string, reason: string) =>
+    notSent: (id: string, reason: string, signal?: AbortSignal) =>
       call<{ status: TradeRequestStatus }>(
         "POST",
         tradeRequest(id, "/not-sent"),
         { reason: reason.slice(0, 200) },
+        signal,
       ),
+    hlInfo: (
+      id: string,
+      payload: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => call<unknown>("POST", tradeRequest(id, "/info"), payload, signal),
+    hlSend: (id: string, body: AgentSendBody, signal?: AbortSignal) =>
+      call<unknown>("POST", tradeRequest(id, "/send"), body, signal),
     // the code the user read off their Dreamcash app names the account
     pair: (code: string, clientName: string, limits: StartingLimits = {}) =>
       call<{ connectionId: string }>("POST", "/api/ai-agent/links/pair", {
