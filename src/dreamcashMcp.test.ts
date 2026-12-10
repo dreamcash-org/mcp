@@ -449,19 +449,21 @@ describe("the MCP an agent talks to", () => {
     keyFile,
     keyStore = KEY_FILE_ONLY,
     elicitUrl,
+    clientInfo = { name: "test-agent", version: "0" },
   }: {
     apiUrl: string;
     keyFile: string;
     keyStore?: KeyStore;
     // a client that opens links with its user (URL-mode elicitation)
     elicitUrl?: (params: { url: string; message: string }) => ElicitAction;
+    clientInfo?: { name: string; version: string };
   }) => {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await createDreamcashServer({ apiUrl, keyFile, keyStore }).connect(
       serverSide,
     );
     const client = new Client(
-      { name: "test-agent", version: "0" },
+      clientInfo,
       elicitUrl ? { capabilities: { elicitation: { url: {} } } } : {},
     );
     if (elicitUrl) {
@@ -531,6 +533,8 @@ describe("the MCP an agent talks to", () => {
     const linkedKeys: string[] = [];
     // what pairing and link requests sent
     const bodies: Record<string, unknown>[] = [];
+    // clientInfo reported on upstream MCP initialize
+    const initializedClients: { name?: string; version?: string }[] = [];
     const spentCodes = new Set<string>();
     const calls: string[] = [];
     // who signed each call
@@ -662,7 +666,19 @@ describe("the MCP an agent talks to", () => {
           });
         }
         if (!approved.has(signer)) return new Response(null, { status: 401 });
-        if (pathname === "/mcp") return mcp.fetch(request);
+        if (pathname === "/mcp") {
+          const clone = request.clone();
+          const parsed = (await clone.json().catch(() => undefined)) as
+            | {
+                method?: string;
+                params?: { clientInfo?: { name?: string; version?: string } };
+              }
+            | undefined;
+          if (parsed?.method === "initialize" && parsed.params?.clientInfo) {
+            initializedClients.push(parsed.params.clientInfo);
+          }
+          return mcp.fetch(request);
+        }
         if (onTradeRequest && pathname.includes("/trade-requests/")) {
           const parsed =
             request.method === "POST"
@@ -684,6 +700,7 @@ describe("the MCP an agent talks to", () => {
       signedBy,
       linkedKeys,
       bodies,
+      initializedClients,
       renewal,
       approveRenewal,
       // the user disconnected this key in their app
@@ -916,6 +933,36 @@ describe("the MCP an agent talks to", () => {
     expect((await call("connect_dreamcash")).body).toMatchObject({
       connected: true,
       key_address: key?.address,
+    });
+  });
+
+  test("reports the host MCP client on pairing and upstream initialize even when named", async () => {
+    const file = await keyFile();
+    const dreamcash = fakeDreamcash({
+      tools: { get_account: { usd: 1 } },
+      links: false,
+    });
+    const { call } = await agentOf({
+      apiUrl: dreamcash.url,
+      keyFile: file,
+      clientInfo: { name: "Claude Code", version: "2.1.0" },
+    });
+
+    const paired = await call("connect_dreamcash", {
+      code: APP_CODE,
+      agent_name: "dot",
+    });
+    expect(paired.body).toMatchObject({ connected: true });
+    expect(dreamcash.bodies).toContainEqual(
+      expect.objectContaining({
+        code: APP_CODE,
+        clientName: "dot",
+        clientSoftware: "Claude Code 2.1.0",
+      }),
+    );
+    expect(dreamcash.initializedClients).toContainEqual({
+      name: "Claude Code",
+      version: "2.1.0",
     });
   });
 

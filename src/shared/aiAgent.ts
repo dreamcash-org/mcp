@@ -8,7 +8,7 @@
 export const AI_AGENT_NAME = "Dreamcash AI";
 
 /** The named API wallets AIs trade on their own under, one AI apiece */
-export const AI_AGENT_SLOTS = [1, 2] as const;
+export const AI_AGENT_SLOTS = [1, 2, 3] as const;
 export type AiAgentSlot = (typeof AI_AGENT_SLOTS)[number];
 
 /** Hyperliquid's own limit on named API wallets per account */
@@ -17,14 +17,13 @@ export const HL_NAMED_AGENTS_PER_ACCOUNT = 3;
 export const isAiAgentSlot = (slot: unknown): slot is AiAgentSlot =>
   AI_AGENT_SLOTS.includes(slot as AiAgentSlot);
 
-// Slot 1 keeps the name every AI key was approved under before there were
-// two, so those approvals hold slot 1 as they are.
+// Slot 1 keeps the name every single-slot AI key was approved under.
 export const aiAgentName = (slot: AiAgentSlot) =>
   slot === 1 ? AI_AGENT_NAME : `${AI_AGENT_NAME} ${slot}`;
 
 /**
- * The slot a key approval's params name: unset on one asked for before there
- * were two, which holds slot 1; undefined for anything else
+ * The slot a key approval's params name: unset defaults to slot 1;
+ * undefined for anything outside AI_AGENT_SLOTS
  */
 export const approvalSlotOf = (slot: number | undefined) =>
   slot === undefined ? 1 : isAiAgentSlot(slot) ? slot : undefined;

@@ -164,11 +164,19 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
     hlSend: (id: string, body: AgentSendBody, signal?: AbortSignal) =>
       call<unknown>("POST", tradeRequest(id, "/send"), body, signal),
     // the code the user read off their Dreamcash app names the account
-    pair: (code: string, clientName: string, limits: StartingLimits = {}) =>
+    pair: (
+      code: string,
+      clientName: string,
+      limits: StartingLimits = {},
+      clientSoftware?: string,
+    ) =>
       call<{ connectionId: string }>("POST", "/api/ai-agent/links/pair", {
         code,
         clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH),
         limits,
+        ...(clientSoftware
+          ? { clientSoftware: clientSoftware.slice(0, 100) }
+          : {}),
       }),
     // a link the user opens in their Dreamcash app to approve this new key
     connectLink: (clientName: string, limits: StartingLimits = {}) =>

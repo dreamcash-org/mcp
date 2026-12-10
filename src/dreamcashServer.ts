@@ -587,11 +587,26 @@ export const createDreamcashServer = ({
   const toolsChanged = () =>
     server.notification({ method: "notifications/tools/list_changed" });
 
+  const hostClientInfo = () => {
+    const info = server.getClientVersion();
+    const name = info?.name?.trim();
+    if (!name) return undefined;
+    return { name, version: info?.version?.trim() ?? "" };
+  };
+
+  const hostClientSoftware = () => {
+    const info = hostClientInfo();
+    if (!info) return undefined;
+    return info.version ? `${info.name} ${info.version}` : info.name;
+  };
+
   const connectUpstream = async (key: LocalAccount) => {
-    const client = new Client({
-      name: "dreamcash-mcp",
-      version: DREAMCASH_MCP_VERSION,
-    });
+    const client = new Client(
+      hostClientInfo() ?? {
+        name: "dreamcash-mcp",
+        version: DREAMCASH_MCP_VERSION,
+      },
+    );
     await client.connect(
       new StreamableHTTPClientTransport(new URL("/mcp", apiUrl), {
         fetch: signedFetch(key),
@@ -789,7 +804,12 @@ export const createDreamcashServer = ({
         : approveByLink(limits);
     }
     pairingKey ??= await freshAccount(pendingFile);
-    await agentApi(apiUrl, pairingKey).pair(code, clientName(), limits);
+    await agentApi(apiUrl, pairingKey).pair(
+      code,
+      clientName(),
+      limits,
+      hostClientSoftware(),
+    );
     return finishPairing(pairingKey);
   };
 
