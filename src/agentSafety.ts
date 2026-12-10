@@ -69,6 +69,108 @@ const upper = (name: string) => name.trim().toUpperCase();
 const isSpotAsset = (assetId: number) =>
   assetId >= SPOT_ASSET_INDEX_OFFSET && assetId < HIP3_ASSET_INDEX_OFFSET;
 
+const isCorePerpAsset = (assetId: number) => assetId < SPOT_ASSET_INDEX_OFFSET;
+
+const isHip3Asset = (assetId: number) =>
+  assetId >= HIP3_ASSET_INDEX_OFFSET && assetId < HIP4_ASSET_INDEX_OFFSET;
+
+const nonTriggerOrderAssets = (plan: TradePlan): number[] => {
+  const assets: number[] = [];
+  for (const step of plan.steps) {
+    if (step.method === "order") {
+      for (const order of step.params.orders) {
+        if (!triggerOf(order)) assets.push(order.a);
+      }
+    } else if (step.method === "modify" && !triggerOf(step.params.order)) {
+      assets.push(step.params.order.a);
+    }
+  }
+  return assets;
+};
+
+// Per-invocation memoizer so a single safety check fetches each HL endpoint
+// once without caching stale market data across requests.
+const dedupeMarketReader = (
+  info: MarketReader,
+  signal?: AbortSignal,
+): MarketReader => {
+  const inflight = new Map<string, Promise<unknown>>();
+  const once = <T>(key: string, load: () => Promise<T>): Promise<T> => {
+    const existing = inflight.get(key);
+    if (existing) return existing as Promise<T>;
+    const next = load();
+    inflight.set(key, next);
+    return next;
+  };
+  return {
+    perpDexs: () =>
+      once("perpDexs", () =>
+        signal ? info.perpDexs(signal) : info.perpDexs(),
+      ),
+    spotMeta: () =>
+      once("spotMeta", () =>
+        signal ? info.spotMeta(signal) : info.spotMeta(),
+      ),
+    meta: (params) => {
+      const dex = params && "dex" in params ? (params.dex ?? "") : "";
+      return once(`meta:${dex}`, () =>
+        signal ? info.meta({ dex }, signal) : info.meta({ dex }),
+      );
+    },
+    allMids: (params) => {
+      const dex = params && "dex" in params ? (params.dex ?? "") : "";
+      const request = dex ? { dex } : undefined;
+      return once(`allMids:${dex}`, () =>
+        signal
+          ? request
+            ? info.allMids(request, signal)
+            : info.allMids(signal)
+          : request
+            ? info.allMids(request)
+            : info.allMids(),
+      );
+    },
+  } as MarketReader;
+};
+
+const dedupeHyperliquidReader = (
+  info: HyperliquidReader,
+  signal?: AbortSignal,
+): HyperliquidReader => {
+  const market = dedupeMarketReader(info, signal);
+  const inflight = new Map<string, Promise<unknown>>();
+  const once = <T>(key: string, load: () => Promise<T>): Promise<T> => {
+    const existing = inflight.get(key);
+    if (existing) return existing as Promise<T>;
+    const next = load();
+    inflight.set(key, next);
+    return next;
+  };
+  return {
+    ...market,
+    userRole: (params) =>
+      once(`userRole:${params.user.toLowerCase()}`, () =>
+        signal ? info.userRole(params, signal) : info.userRole(params),
+      ),
+    clearinghouseState: (params) => {
+      const dex = params.dex ?? "";
+      return once(
+        `clearinghouseState:${params.user.toLowerCase()}:${dex}`,
+        () =>
+          signal
+            ? info.clearinghouseState(params, signal)
+            : info.clearinghouseState(params),
+      );
+    },
+    orderStatus: (params) =>
+      once(
+        `orderStatus:${params.user.toLowerCase()}:${String(params.oid)}`,
+        () =>
+          signal ? info.orderStatus(params, signal) : info.orderStatus(params),
+      ),
+  } as HyperliquidReader;
+};
+
 const perpMarketOf = async (
   info: MarketReader,
   assetId: number,
@@ -200,7 +302,11 @@ const checkOrderPrice = async (
 };
 
 /** Throws an UnsafePlanError when the agent's key shouldn't sign the plan */
-export const checkAgentPlan = async (plan: TradePlan, info: MarketReader) => {
+export const checkAgentPlan = async (
+  plan: TradePlan,
+  info: MarketReader,
+  { signal }: { signal?: AbortSignal } = {},
+) => {
   for (const step of plan.steps) {
     if (!AGENT_KEY_METHODS.includes(step.method)) {
       refuse(`${step.method} needs the user's own wallet, not your key`);
@@ -213,17 +319,51 @@ export const checkAgentPlan = async (plan: TradePlan, info: MarketReader) => {
     ) {
       refuse(`only HLP takes vault transfers from your key`);
     }
+  }
+  const reader = dedupeMarketReader(info, signal);
+  const priceAssets = new Set(nonTriggerOrderAssets(plan));
+  const hip3DexIds = new Set(
+    [...priceAssets].filter(isHip3Asset).map(hip3DexIdOfAssetIndex),
+  );
+  // Prefetch all independent market reads in parallel (at most 2 round trips)
+  const [dexs] = await Promise.all([
+    hip3DexIds.size > 0 ? reader.perpDexs() : Promise.resolve(undefined),
+    [...priceAssets].some(isCorePerpAsset)
+      ? reader.meta({ dex: "" })
+      : undefined,
+    [...priceAssets].some(isSpotAsset) ? reader.spotMeta() : undefined,
+    [...priceAssets].some(
+      (id) =>
+        isCorePerpAsset(id) || isSpotAsset(id) || id >= HIP4_ASSET_INDEX_OFFSET,
+    )
+      ? reader.allMids()
+      : undefined,
+  ]);
+  if (dexs && hip3DexIds.size > 0) {
+    const dexNames = new Set(
+      [...hip3DexIds]
+        .map((dexId) => dexs[dexId]?.name)
+        .filter((name): name is string => Boolean(name)),
+    );
+    await Promise.all(
+      [...dexNames].flatMap((dex) => [
+        reader.meta({ dex }),
+        reader.allMids({ dex }),
+      ]),
+    );
+  }
+  for (const step of plan.steps) {
     if (step.method === "order") {
       for (const [index, order] of step.params.orders.entries()) {
         await checkOrderPrice(
-          info,
+          reader,
           order,
           step.markets?.[index] ?? step.market,
         );
       }
     }
     if (step.method === "modify") {
-      await checkOrderPrice(info, step.params.order, step.market);
+      await checkOrderPrice(reader, step.params.order, step.market);
     }
   }
 };
@@ -738,13 +878,47 @@ export const checkAgentRequest = async ({
   asked,
   agentAddress,
   info,
+  signal,
 }: {
   claimed: AgentTradeRequest & { plan: TradePlan };
   asked: AskedRequest;
   agentAddress: Address;
   info: HyperliquidReader;
+  signal?: AbortSignal;
 }) => {
-  const wallet = await accountTradedBy(info, agentAddress);
+  const reader = dedupeHyperliquidReader(info, signal);
+  const { plan } = claimed;
+  const priceAssets = new Set(nonTriggerOrderAssets(plan));
+  const marketAssets =
+    claimed.kind !== "PREDICTION_ORDER" && asked.market !== undefined
+      ? plan.steps.flatMap(assetsOf)
+      : [];
+  const closeAssets =
+    claimed.kind === "CLOSE" ? ordersIn(plan).map((order) => order.a) : [];
+  const referencedAssets = new Set([
+    ...priceAssets,
+    ...marketAssets,
+    ...closeAssets,
+  ]);
+  const hip3DexIds = new Set(
+    [...referencedAssets].filter(isHip3Asset).map(hip3DexIdOfAssetIndex),
+  );
+  const needsCoreMeta = [...referencedAssets].some(isCorePerpAsset);
+  const needsSpotMeta = [...referencedAssets].some(isSpotAsset);
+  const needsDefaultMids = [...priceAssets].some(
+    (id) =>
+      isCorePerpAsset(id) || isSpotAsset(id) || id >= HIP4_ASSET_INDEX_OFFSET,
+  );
+
+  // Wave 1: independent account & dex-index reads in parallel
+  const [wallet, dexs] = await Promise.all([
+    accountTradedBy(reader, agentAddress),
+    hip3DexIds.size > 0 ? reader.perpDexs() : Promise.resolve(undefined),
+    needsCoreMeta ? reader.meta({ dex: "" }) : undefined,
+    needsSpotMeta ? reader.spotMeta() : undefined,
+    needsDefaultMids ? reader.allMids() : undefined,
+  ]);
+
   // the call names no wallet for the main one
   const namedWallets = [claimed.walletAddress, asked.wallet ?? wallet];
   for (const named of namedWallets) {
@@ -764,16 +938,55 @@ export const checkAgentRequest = async ({
     refuse("Dreamcash's request isn't the one you asked for");
   }
   const rule = KIND_RULES[asked.kind] as KindRule<AgentKind>;
-  const { plan } = claimed;
   for (const step of plan.steps) {
     if (!rule.methods.includes(step.method)) {
       refuse(`a ${asked.kind.toLowerCase()} request doesn't ${step.method}`);
     }
   }
-  await checkMarket(info, plan, asked, claimed);
+
+  // Wave 2: dex-scoped and wallet-scoped reads in parallel
+  const dexOfAsset = (assetId: number): string | undefined => {
+    if (isCorePerpAsset(assetId)) return "";
+    if (isHip3Asset(assetId))
+      return dexs?.[hip3DexIdOfAssetIndex(assetId)]?.name;
+    return undefined;
+  };
+  const hip3MetaDexes = new Set(
+    [...hip3DexIds]
+      .map((dexId) => dexs?.[dexId]?.name)
+      .filter((name): name is string => Boolean(name)),
+  );
+  const hip3MidDexes = new Set(
+    [...priceAssets]
+      .filter(isHip3Asset)
+      .map((assetId) => dexs?.[hip3DexIdOfAssetIndex(assetId)]?.name)
+      .filter((name): name is string => Boolean(name)),
+  );
+  const closeDexes = new Set(
+    closeAssets
+      .map(dexOfAsset)
+      .filter((dex): dex is string => dex !== undefined),
+  );
+  const modifyOids =
+    claimed.kind === "MODIFY_ORDER"
+      ? plan.steps.flatMap((step) =>
+          step.method === "modify" ? [step.params.oid] : [],
+        )
+      : [];
+
+  await Promise.all([
+    ...[...hip3MetaDexes].map((dex) => reader.meta({ dex })),
+    ...[...hip3MidDexes].map((dex) => reader.allMids({ dex })),
+    ...[...closeDexes].map((dex) =>
+      reader.clearinghouseState({ user: wallet, dex }),
+    ),
+    ...modifyOids.map((oid) => reader.orderStatus({ user: wallet, oid })),
+  ]);
+
+  await checkMarket(reader, plan, asked, claimed);
   await rule.check?.(plan, claimed.params as ParamsOf<AgentKind>, {
-    info,
+    info: reader,
     wallet,
   });
-  await checkAgentPlan(plan, info);
+  await checkAgentPlan(plan, reader);
 };

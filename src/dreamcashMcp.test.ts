@@ -511,10 +511,16 @@ describe("the MCP an agent talks to", () => {
   const fakeDreamcash = ({
     tools = {},
     tradeRequest = {},
+    onTradeRequest,
     links = true,
   }: {
     tools?: Record<string, unknown>;
     tradeRequest?: object;
+    onTradeRequest?: (
+      method: string,
+      pathname: string,
+      body: Record<string, unknown>,
+    ) => Response | Promise<Response>;
     // whether this Dreamcash gives new keys approval links
     links?: boolean;
   }) => {
@@ -657,6 +663,16 @@ describe("the MCP an agent talks to", () => {
         }
         if (!approved.has(signer)) return new Response(null, { status: 401 });
         if (pathname === "/mcp") return mcp.fetch(request);
+        if (onTradeRequest && pathname.includes("/trade-requests/")) {
+          const parsed =
+            request.method === "POST"
+              ? ((await request.json().catch(() => ({}))) as Record<
+                  string,
+                  unknown
+                >)
+              : {};
+          return onTradeRequest(request.method, pathname, parsed);
+        }
         return Response.json(tradeRequest);
       },
     });
@@ -880,7 +896,9 @@ describe("the MCP an agent talks to", () => {
     // a Dreamcash that gives no link leaves the code
     expect((await call("connect_dreamcash")).body).toMatchObject({
       connected: false,
-      next_step: expect.stringContaining("Settings › AI agents › Connect new agent"),
+      next_step: expect.stringContaining(
+        "Settings › AI agents › Connect new agent",
+      ),
     });
 
     const wrong = await call("connect_dreamcash", { code: "AAAAAA" });
@@ -1281,6 +1299,154 @@ describe("the MCP an agent talks to", () => {
     expect(tradeRequestCalls()).toEqual([
       `GET /api/ai-connections/agent/trade-requests/${id}`,
     ]);
+  });
+
+  test("executes a HIP-3 close end-to-end through the API's /info and /send routes with no direct Hyperliquid calls", async () => {
+    const file = await keyFile();
+    const key = await newAgentAccount(file);
+    const id = "6b2dee83-6845-4c03-bf2e-6fe7ebe11ad7";
+    const wallet = "0xabc0000000000000000000000000000000000001";
+    const cloid = "0x00000000000000000000000000000001";
+    const plan = {
+      steps: [
+        {
+          method: "order",
+          params: {
+            orders: [
+              {
+                a: 110052,
+                b: false,
+                p: "7064.1",
+                s: "0.027",
+                r: true,
+                t: { limit: { tif: "FrontendMarket" } },
+                c: cloid,
+              },
+            ],
+            grouping: "na",
+          },
+          role: "main",
+          purpose: "close 100% of the xyz:SP500 position",
+          market: "xyz:SP500",
+        },
+      ],
+    };
+    let status = "PENDING";
+    let sentBody: Record<string, unknown> | undefined;
+    const baseReq = () => ({
+      id,
+      status,
+      kind: "CLOSE",
+      market: "xyz:SP500",
+      walletAddress: wallet,
+      params: { percent: 100, slippagePct: 1 },
+      cloids: { main: cloid, takeProfit: cloid, stopLoss: cloid },
+      plan: status === "PENDING" ? null : plan,
+      result:
+        status === "EXECUTED"
+          ? {
+              orderId: 99,
+              executedSize: 0.027,
+              averagePrice: 7065,
+              detail: "filled",
+            }
+          : null,
+    });
+    const dreamcash = fakeDreamcash({
+      tools: {
+        request_close_position: {
+          request_id: id,
+          status: "pending",
+          execute_with_agent_key: true,
+        },
+        get_trade_request: {
+          status: "executed",
+          result: { fees_usd: 0.08, realized_pnl_usd: 1.5 },
+        },
+      },
+      onTradeRequest: (_method, pathname, body) => {
+        if (pathname.endsWith("/claim")) {
+          status = "CLAIMED";
+          return Response.json({
+            ...baseReq(),
+            expiresAfter: Date.now() + 60_000,
+          });
+        }
+        if (pathname.endsWith("/info")) {
+          switch (body.type) {
+            case "userRole":
+              return Response.json({ role: "agent", data: { user: wallet } });
+            case "perpDexs":
+              return Response.json([null, { name: "xyz" }]);
+            case "meta":
+              return Response.json({
+                universe: Array.from({ length: 53 }, (_, i) => ({
+                  name: i === 52 ? "xyz:SP500" : `xyz:M${i}`,
+                })),
+              });
+            case "allMids":
+              return Response.json({ "xyz:SP500": "7100" });
+            case "clearinghouseState":
+              return Response.json({
+                assetPositions: [
+                  { position: { coin: "xyz:SP500", szi: "0.027" } },
+                ],
+              });
+            default:
+              return new Response(null, { status: 400 });
+          }
+        }
+        if (pathname.endsWith("/send")) {
+          sentBody = body;
+          status = "EXECUTED";
+          return Response.json({
+            status: "ok",
+            response: {
+              type: "order",
+              data: {
+                statuses: [
+                  { filled: { totalSz: "0.027", avgPx: "7065", oid: 99 } },
+                ],
+              },
+            },
+          });
+        }
+        if (pathname.endsWith("/sent")) {
+          return Response.json({ status });
+        }
+        return Response.json(baseReq());
+      },
+    });
+    dreamcash.approved.add(key.address);
+    const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+
+    const closed = await call("request_close_position", {
+      market: "xyz:SP500",
+      percent: 100,
+    });
+    expect(closed.isError).toBe(false);
+    expect(closed.body).toMatchObject({
+      request_id: id,
+      status: "executed",
+      executed_with_your_key: {
+        status: "executed",
+        result: { orderId: 99, executedSize: 0.027, averagePrice: 7065 },
+        fees_usd: 0.08,
+        realized_pnl_usd: 1.5,
+      },
+    });
+    expect(sentBody).toMatchObject({ stepIndex: 0 });
+    expect(Object.keys(sentBody ?? {}).sort()).toEqual([
+      "action",
+      "expiresAfter",
+      "nonce",
+      "signature",
+      "stepIndex",
+    ]);
+    const infoCalls = dreamcash.calls.filter((line) => line.endsWith("/info"));
+    const sendCalls = dreamcash.calls.filter((line) => line.endsWith("/send"));
+    expect(infoCalls).toHaveLength(5);
+    expect(sendCalls).toHaveLength(1);
   });
 
   test("makes a new key once the user tapped Renew, keeps trading with the old one until the main wallet approves it, then signs with the new one", async () => {
