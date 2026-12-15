@@ -178,9 +178,9 @@ export const agentApi = (baseUrl: string, account: LocalAccount) => {
           ? { clientSoftware: clientSoftware.slice(0, 100) }
           : {}),
       }),
-    // a link the user opens in their Dreamcash app to approve this new key
-    connectLink: (clientName: string, limits: StartingLimits = {}) =>
-      call<{ url: string; expiresAt: string }>(
+    // the code the user enters in their Dreamcash app to approve this new key
+    approvalCode: (clientName: string, limits: StartingLimits = {}) =>
+      call<{ code: string; expiresAt: string }>(
         "POST",
         "/api/ai-agent/links/request",
         { clientName: clientName.slice(0, AI_CLIENT_NAME_MAX_LENGTH), limits },

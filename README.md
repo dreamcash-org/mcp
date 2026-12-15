@@ -15,10 +15,11 @@ MCP server):
 https://api.dreamcash.xyz/mcp
 ```
 
-When it asks you to sign in, enter the 6-character code the Dreamcash app
-shows under **Settings › AI agents › Connect new agent**. Your AI can then read your account
-and markets and ask for trades, each one approved by you in the app. You need
-a Dreamcash account, made in the Dreamcash app for
+Its sign-in page shows a 6-character code. In the Dreamcash app, open
+**Settings › AI agents › Connect new agent**, enter the code and approve your
+AI there; the page then finishes by itself. Your AI can read your account and
+markets and ask for trades, each one approved by you in the app until you
+allow more there. You need a Dreamcash account, made in the Dreamcash app for
 [iPhone](https://apps.apple.com/app/id6748916424) or
 [Android](https://play.google.com/store/apps/details?id=xyz.dreamcash.app).
 
@@ -29,16 +30,13 @@ connector, never in its place: the connector keeps working, and the package
 is a second, separate connection you create on purpose.
 
 If your agent can run commands on a computer of its own (Grok Bot, OpenAI's
-Dot, Claude Code, Codex, Hermes, OpenClaw), ask it to trade on its own. It
-tells you to connect it again from the app:
+Dot, Claude Code, Codex, Hermes, OpenClaw), ask it to trade on its own:
 
-1. In the Dreamcash app, open **Settings › AI agents › Connect new agent**
-   and tap **Copy message**, then send it to your agent.
-2. Tap **Get code** and give your agent the 6-character code. It works once,
-   expires in minutes and connects only the agent you give it to.
-3. The agent starts this package (`npx -y @dreamcash-org/mcp@latest`) and
-   connects it with the code.
-4. In the app, set its limits (max leverage, max size per trade, max size per
+1. The agent starts this package (`npx -y @dreamcash-org/mcp@latest`) and
+   shows you a 6-character code.
+2. In the Dreamcash app, open **Settings › AI agents › Connect new agent**,
+   enter the code and approve the agent.
+3. In the app, set its limits (max leverage, max size per trade, max size per
    day) and choose **Agent skips approvals**; your main wallet approves the
    agent's key for the days you pick.
 
@@ -124,29 +122,30 @@ isn't found, use its full path, which `which npx` prints in your terminal
 
 Trading on its own above is the usual way. To connect the package by hand:
 
-1. In the Dreamcash app, open **Settings › AI agents › Connect new agent**.
-   It shows a 6-character code, valid for 10 minutes.
-2. Tell your agent to connect to Dreamcash with that code. It's connected
-   at once, and the app lists it under AI agents.
-3. To let it trade on its own, choose **Agent skips approvals** for it and
+1. Ask your agent to connect to Dreamcash. It shows you a 6-character code,
+   valid for 10 minutes.
+2. In the Dreamcash app, open **Settings › AI agents › Connect new agent**,
+   enter the code and approve the agent. The app lists it under AI agents.
+3. Tell the agent you approved it, and it's connected.
+4. To let it trade on its own, choose **Agent skips approvals** for it and
    approve its key with your main wallet, as above.
 
-Or, without a code: ask your agent to connect to Dreamcash. It answers with an
-approval link (or your agent app opens it for you). Open it on the phone with
-the Dreamcash app and approve the agent there.
+The code names only this agent's new key. It works once, and nothing is
+connected until you approve it in the app. Approving lets the agent read your
+account and ask for trades; every trade waits for your approval until you
+allow more in the app.
 
 ### When the key is lost
 
 If the machine loses the agent's key (a wiped or reset computer, a deleted
-key file), the agent makes a new key and asks you to approve it with a link,
-as above. In the app, pick **Replace** and the connection the agent had: the
+key file), the agent makes a new key and shows you a new code, as above. In
+the app, pick **Replace** and the connection the agent had: the
 new key takes over its settings, limits and history, and the lost key stops
 working at Dreamcash at once. If that agent traded on its own, the app also
 asks your main wallet to approve the new key on Hyperliquid, which removes
-the lost key there in the same signature. Approve only a link you just asked
-your agent for. A key that is still there but can't be read (a locked keychain,
-another user) is not lost: the agent says how to make it readable, and asks
-for no link.
+the lost key there in the same signature. A key that is still there but can't
+be read (a locked keychain, another user) is not lost: the agent says how to
+make it readable, and shows no code.
 
 ### When its key runs out
 
@@ -165,11 +164,10 @@ renewed the same way. Renewing needs version 0.3.13 or later of this package.
 ### When you disconnected it
 
 Once you disconnect the agent in the app, its next call to Dreamcash finds
-out: it makes a new key and answers, in that same call, with an approval link
-for you (or your agent app opens it). Approve it in the app to connect the
-agent again; the old key never comes back. Until then the agent can't trade
-on its own, and every Dreamcash call answers the same link rather than an
-error to retry.
+out: it makes a new key and shows you, in that same answer, a new code.
+Enter it in the app to connect the agent again; the old key never comes back.
+Until then the agent can't trade on its own, and every Dreamcash call answers
+the same code rather than an error to retry.
 
 ## Safety
 
@@ -210,11 +208,10 @@ error to retry.
   short key life. Before it signs a trade, this server checks that it is the
   one the agent asked for, on your main wallet, at prices within 10% of
   Hyperliquid's live price.
-- **Give your code only to your own agent, and approve only your own agent's
-  link.** Anyone who has your code in its 10 minutes can connect their agent
-  to your account, and anyone can send you an approval link: approve one only
-  right after you asked your agent to connect. The app tells you each time an
-  AI connects.
+- **Enter only a code your own agent or its sign-in page just showed you.**
+  Anyone can get a code for their own agent and send it to you: approving it
+  would connect their agent to your account. The app shows the agent's name
+  before you approve, and tells you each time an AI connects.
 - **An agent your connector set up says so in the app** ("set up by your
   Grok connection"). The code the connector hands it pairs once, within 10
   minutes, and gives the package no more than the connector has: it asks
@@ -224,8 +221,8 @@ error to retry.
   wallet in your Dreamcash account.
 - **To disconnect** it, swipe it away in AI agents: the app also revokes
   its key on Hyperliquid when it trades on its own. Deleting `agent-key.json`
-  disconnects this machine too (connecting again then starts with an
-  approval link). Pairing again makes a new key, recorded in
+  disconnects this machine too (connecting again then starts with a
+  new code). Pairing again makes a new key, recorded in
   `agent-key.json.pending`; the key before it keeps working until the new one
   pairs.
 
@@ -234,11 +231,11 @@ error to retry.
 | What the agent reports | What to do |
 | --- | --- |
 | `dreamcash_unreachable` | Check the machine is online, then ask the agent to try again. |
-| `disconnected` | You disconnected the agent (or removed its connection): open the link it shows and approve it in the app, or give it a new code. |
+| `disconnected` | You disconnected the agent (or removed its connection): enter the code it shows in the app, under Settings › AI agents › Connect new agent. |
 | `npx` not found | Use its full path (`which npx` prints it), as above. |
 | `key_not_saved`, `key_unreadable` | Make the key file readable and writable by the user the agent runs as, or set `DREAMCASH_AGENT_KEY_FILE` to a file that is, then restart the agent. When the key is in the macOS keychain or a Linux keyring, `tell_the_user` says how to open it: usually start the agent from your logged-in desktop session (the store is locked over SSH and before you log in), or on macOS unlock the keychain first (`security unlock-keychain`). Never pair again to get past `key_unreadable`: the key you approved is still there. An app that runs servers in a sandbox (e.g. Gemini for Mac) may allow writes only to some folders: put the key file in one of them. Deleting a paired key file disconnects this machine. |
 | The agent can't find the Dreamcash tools (`Tool ... was not found`), or can't trade on its own | Tell the agent to remove the Dreamcash MCP server and add it again with `npx -y @dreamcash-org/mcp@latest`, then restart the agent. Some clients keep an old tool list, or run an old version npx has cached. Trading on its own works only through this server, not through Dreamcash's hosted connector. |
-| `code_invalid` | The code expired or was used: read the one the app shows now (Settings › AI agents) and give it to the agent. |
+| `code_invalid` | The code the agent was given expired or was used: ask it to connect again, and enter the new code it shows in the app. |
 | `update_required` | Run the server as `npx -y @dreamcash-org/mcp@latest` once (npx may keep using a version it already downloaded), then restart the agent. |
 
 ## Settings
