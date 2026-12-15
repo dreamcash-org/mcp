@@ -3,9 +3,10 @@
 The Dreamcash MCP server an AI agent runs on its user's machine to trade on
 its own. Users start from the hosted connector URL
 (`https://api.dreamcash.xyz/mcp`), and the README leads with it. The server
-pairs with the user's Dreamcash account by a code: the one their app shows,
-or one their hosted connection hands the agent (`get_pairing_code`), so an
-agent that sets the server up itself needs nothing typed. It keeps the
+connects to the user's Dreamcash account by a code it shows, which the user
+types in their Dreamcash app to approve the agent's key there. It also takes
+a code: one their hosted connection hands the agent
+(`set_up_trading_on_your_own`), or one an older app shows. It keeps the
 agent's own key, signs every call to Dreamcash's API with it, and carries out
 trade requests with that key after checking each plan against what the
 agent's own call asked for (`src/agentSafety.ts`). Pre-sign Hyperliquid `/info`
