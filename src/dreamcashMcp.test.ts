@@ -1003,8 +1003,8 @@ describe("the MCP an agent talks to", () => {
       expect(asked.body).toMatchObject({
         connected: false,
         code_for_the_user: "CODE21",
-        next_step: expect.stringContaining(
-          "Settings › AI agents › Connect new agent",
+        next_step: expect.stringMatching(
+          /Settings › AI agents › Connect new agent.*its own code block/,
         ),
       });
       // one way to connect: no link, and no code asked of the user
@@ -1202,7 +1202,7 @@ describe("the MCP an agent talks to", () => {
           code: "disconnected",
           can_retry: "after_user_action",
           what_to_do: expect.stringContaining("Don't call this or any other"),
-          tell_the_user: `Your Dreamcash connection was removed. To reconnect me, use the code ${code}: enter it in the Dreamcash app under Settings › AI agents › Connect new agent, and approve this agent there.`,
+          tell_the_user: `Your Dreamcash connection was removed. To reconnect me, copy this code:\n\n\`\`\`\n${code}\n\`\`\`\n\nThen enter it in the Dreamcash app under Settings › AI agents › Connect new agent, and approve this agent there.`,
         }),
         code_for_the_user: code,
       },
