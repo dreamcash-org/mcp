@@ -144,7 +144,7 @@ const codeFields = ({ code, expiresAt }: ApprovalCode) => ({
 const showTheCode = (approval: ApprovalCode) => ({
   connected: false,
   ...codeFields(approval),
-  next_step: `Show the user code_for_the_user and tell them: ${APPROVE_IN_THE_APP}. It lasts 10 minutes and works once. ${WHAT_APPROVING_GIVES} Once they say they approved, call connect_dreamcash again with no code. If their app has no place to enter a code, they update it first. ${NO_ACCOUNT_YET}`,
+  next_step: `Show the user code_for_the_user and tell them: ${APPROVE_IN_THE_APP}. Put the code alone in its own code block, so they can copy it in one tap. The code lasts 10 minutes and works once. ${WHAT_APPROVING_GIVES} Once they say they approved, call connect_dreamcash again with no code. If their app has no place to enter a code, they update it first. ${NO_ACCOUNT_YET}`,
 });
 
 const text = (value: unknown, isError = false): CallToolResult => ({
@@ -187,8 +187,8 @@ const UNTIL_REAPPROVED =
 const reconnectGuidance = ({ code }: ApprovalCode): AgentGuidance => ({
   code: "disconnected",
   what_happened: `${DISCONNECTED_HAPPENED} This machine made a new key for the user to approve.`,
-  what_to_do: `Pass tell_the_user on now, with the code as it is. It lasts 10 minutes and works once. ${UNTIL_REAPPROVED}`,
-  tell_the_user: `Your Dreamcash connection was removed. To reconnect me, use the code ${code}: ${APPROVE_IN_THE_APP}.`,
+  what_to_do: `Pass tell_the_user on now, keeping the code alone in its code block so they can copy it. It lasts 10 minutes and works once. ${UNTIL_REAPPROVED}`,
+  tell_the_user: `Your Dreamcash connection was removed. To reconnect me, copy this code:\n\n\`\`\`\n${code}\n\`\`\`\n\nThen ${APPROVE_IN_THE_APP}.`,
   can_retry: "after_user_action",
 });
 
