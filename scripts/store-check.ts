@@ -156,13 +156,13 @@ const sealCheck = async (expected: string) => {
     check("the file holds no key", !("privateKey" in record));
     check("the store holds it", inStore(record));
     const pending = await newAgentAccount(pendingKeyFile(file), store);
-    await adoptPendingKey(file, store);
+    await adoptPendingKey(pending.address, file, store);
     check("the adopted pending key reads", (await storedAgentAccount(file, store))?.address === pending.address);
 
     // a renewal's new key: the agent's key once approved, or forgotten
     const renewed = await recordOf(file);
     const renewal = await newAgentAccount(renewalKeyFile(file), store);
-    await adoptRenewalKey(file, store);
+    await adoptRenewalKey(renewal.address, file, store);
     check("the adopted renewal key reads", (await storedAgentAccount(file, store))?.address === renewal.address);
     if (renewed.store !== "dpapi") check("the renewed key left the store", !inStore(renewed));
     await newAgentAccount(renewalKeyFile(file), store);

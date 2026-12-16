@@ -23,6 +23,19 @@ export const pendingKeyFile = (file: string) => `${file}.pending`;
 /** A renewal's new key, until the main wallet approves it; the key it renews trades meanwhile */
 export const renewalKeyFile = (file: string) => `${file}.renewal`;
 
+/** The product the agent runs in, as it last told connect_dreamcash */
+const runsInFile = (file: string) => `${file}.runs-in`;
+
+export const storedRunsIn = (file: string) =>
+  readFile(runsInFile(file), "utf8").catch(() => undefined);
+
+// only picks the agent's badge, so failing to save it never stops a call
+export const saveRunsIn = async (file: string, product: string) => {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+    .then(() => writeFile(runsInFile(file), product))
+    .catch(() => {});
+};
+
 export type CommandOutcome = { code: number; stdout: string; stderr: string };
 /** Runs a command; a key only ever travels in `input` (stdin) or stdout, never in `args` */
 export type RunCommand = (
@@ -507,23 +520,40 @@ export const newAgentAccount = async (
   return account;
 };
 
-/** A key file's key becomes the agent's key: a pairing's pending key, or a renewal's */
-const adoptKeyFile = async (from: string, file: string, store: KeyStore) => {
-  const adopted = await readRecord(from).catch(() => undefined);
+/**
+ * A key file's key becomes the agent's key: a pairing's pending key, or a
+ * renewal's. Another process on this folder may have done it already.
+ */
+const adoptKeyFile = async (
+  address: Address,
+  from: string,
+  file: string,
+  store: KeyStore,
+) => {
   const replaced = await readRecord(file).catch(() => undefined);
-  await rename(from, file);
-  if (replaced?.address !== adopted?.address) {
-    await forgetStoredCopy(replaced, store);
+  if (replaced?.address === address) return;
+  try {
+    await rename(from, file);
+  } catch (error) {
+    const current = await readRecord(file).catch(() => undefined);
+    if (current?.address !== address) throw error;
   }
+  await forgetStoredCopy(replaced, store);
 };
 
 /** The user approved the pending key: it becomes the agent's key */
-export const adoptPendingKey = (file: string, store = KEY_FILE_ONLY) =>
-  adoptKeyFile(pendingKeyFile(file), file, store);
+export const adoptPendingKey = (
+  address: Address,
+  file: string,
+  store = KEY_FILE_ONLY,
+) => adoptKeyFile(address, pendingKeyFile(file), file, store);
 
 /** The main wallet approved the renewal's key: it becomes the agent's key */
-export const adoptRenewalKey = (file: string, store = KEY_FILE_ONLY) =>
-  adoptKeyFile(renewalKeyFile(file), file, store);
+export const adoptRenewalKey = (
+  address: Address,
+  file: string,
+  store = KEY_FILE_ONLY,
+) => adoptKeyFile(address, renewalKeyFile(file), file, store);
 
 /** A renewal key Dreamcash won't approve: gone from its file and its store */
 export const forgetRenewalKey = async (file: string, store = KEY_FILE_ONLY) => {

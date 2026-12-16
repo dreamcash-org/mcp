@@ -37,7 +37,9 @@ import {
   newAgentAccount,
   pendingKeyFile,
   renewalKeyFile,
+  saveRunsIn,
   storedAgentAccount,
+  storedRunsIn,
 } from "./agentKey";
 import { createAgentRelayClients } from "./agentRelayTransport";
 import { type AskedRequest, askedRequest } from "./agentSafety";
@@ -74,6 +76,11 @@ const CONNECT_TOOL = {
       agent_name: {
         type: "string",
         description: 'How the user sees you in their app, e.g. "Grok Bot".',
+      },
+      runs_in: {
+        type: "string",
+        description:
+          'The product you run in, e.g. "OpenAI dots", never your own name: it picks your badge in their app.',
       },
       max_order_usd: {
         type: "number",
@@ -513,8 +520,6 @@ export const createDreamcashServer = ({
   const renewalFile = renewalKeyFile(keyFile);
   // the paired key
   let account: LocalAccount | undefined;
-  // a new key waiting for the user to approve its pairing
-  let pairingKey: LocalAccount | undefined;
   // a new key the user's Renew asked for, until the main wallet approves it
   let renewalKey: LocalAccount | undefined;
   let upstream: Client | undefined;
@@ -533,22 +538,26 @@ export const createDreamcashServer = ({
   const toolsChanged = () =>
     server.notification({ method: "notifications/tools/list_changed" });
 
-  const hostClientInfo = () => {
+  const hostClientInfo = async () => {
     const info = server.getClientVersion();
     const name = info?.name?.trim();
     if (!name) return undefined;
-    return { name, version: info?.version?.trim() ?? "" };
+    const runsIn = await storedRunsIn(keyFile);
+    return {
+      name: runsIn ? `${name} (${runsIn})` : name,
+      version: info?.version?.trim() ?? "",
+    };
   };
 
-  const hostClientSoftware = () => {
-    const info = hostClientInfo();
+  const hostClientSoftware = async () => {
+    const info = await hostClientInfo();
     if (!info) return undefined;
     return info.version ? `${info.name} ${info.version}` : info.name;
   };
 
   const connectUpstream = async (key: LocalAccount) => {
     const client = new Client(
-      hostClientInfo() ?? {
+      (await hostClientInfo()) ?? {
         name: "dreamcash-mcp",
         version: DREAMCASH_MCP_VERSION,
       },
@@ -582,11 +591,12 @@ export const createDreamcashServer = ({
 
   // the new key the user approved becomes this machine's key
   const adopt = async (key: LocalAccount) => {
-    await adoptPendingKey(keyFile, keyStore).catch((error: unknown) => {
-      throw new KeyNotSaved(keyFile, error);
-    });
+    await adoptPendingKey(key.address, keyFile, keyStore).catch(
+      (error: unknown) => {
+        throw new KeyNotSaved(keyFile, error);
+      },
+    );
     account = key;
-    pairingKey = undefined;
     upstream = undefined;
     disconnected = false;
     // the new pairing may allow other tools than the key before it
@@ -596,21 +606,33 @@ export const createDreamcashServer = ({
   // Every answer comes from Dreamcash, never from what this server last
   // knew. With no key of its own, or one Dreamcash no longer accepts, a new
   // key the user approved meanwhile becomes it, so the
-  // agent's next call just works.
-  const linked = async () => {
+  // agent's next call just works. Keys are read from their files each time:
+  // another process on the same folder may have paired a new one.
+  const linked = async (): Promise<Client | undefined> => {
     if (upstream) return upstream;
-    account ??= await storedAgentAccount(keyFile, keyStore);
-    if (account) {
-      upstream = await upstreamFor(account);
-      if (upstream) return upstream;
-      await markDisconnected();
+    const tried = await storedAgentAccount(keyFile, keyStore);
+    if (tried) {
+      const accepted = await upstreamFor(tried);
+      if (accepted) {
+        account = tried;
+        upstream = accepted;
+        toolsStale ||= disconnected;
+        disconnected = false;
+        return upstream;
+      }
     }
-    pairingKey ??= await storedAgentAccount(pendingFile, keyStore);
-    const approved = pairingKey && (await upstreamFor(pairingKey));
-    if (!approved || !pairingKey) return undefined;
-    await adopt(pairingKey);
-    upstream = approved;
-    return upstream;
+    const pending = await storedAgentAccount(pendingFile, keyStore);
+    const approved = pending && (await upstreamFor(pending));
+    if (approved) {
+      await adopt(pending);
+      upstream = approved;
+      return upstream;
+    }
+    // another process made the pending key the agent's between these reads
+    const current = await storedAgentAccount(keyFile, keyStore);
+    if (current && current.address !== tried?.address) return linked();
+    if (tried) await markDisconnected();
+    return undefined;
   };
 
   // Connected: the client learns its tools changed (it may not see the new
@@ -639,6 +661,11 @@ export const createDreamcashServer = ({
     }
   };
 
+  // the new key waiting for the user to approve its pairing, made when none is
+  const pendingAccount = async () =>
+    (await storedAgentAccount(pendingFile, keyStore)) ??
+    (await freshAccount(pendingFile));
+
   // Before each call: a renewal key the main wallet approved becomes this
   // machine's key, since Dreamcash stops taking the key it replaced; one
   // Dreamcash no longer waits on is forgotten. Unreachable changes nothing.
@@ -654,9 +681,11 @@ export const createDreamcashServer = ({
         () => undefined,
       );
     if (status === "approved") {
-      await adoptRenewalKey(keyFile, keyStore).catch((error: unknown) => {
-        throw new KeyNotSaved(keyFile, error);
-      });
+      await adoptRenewalKey(renewalKey.address, keyFile, keyStore).catch(
+        (error: unknown) => {
+          throw new KeyNotSaved(keyFile, error);
+        },
+      );
       account = renewalKey;
       renewalKey = undefined;
       upstream = undefined;
@@ -719,37 +748,44 @@ export const createDreamcashServer = ({
     code,
     again = false,
     agent_name,
+    runs_in,
     ...limitArgs
   }: {
     code?: string;
     again?: boolean;
     agent_name?: string;
+    runs_in?: unknown;
     max_order_usd?: unknown;
     max_leverage?: unknown;
     max_daily_usd?: unknown;
   }) => {
     agentName = agent_name ?? agentName;
+    if (typeof runs_in === "string" && runs_in.trim()) {
+      await saveRunsIn(keyFile, runs_in.trim());
+      // Dreamcash hears it when a session starts
+      upstream = undefined;
+    }
     const limits = startingLimitsOf(limitArgs);
     if (again) {
-      pairingKey = await freshAccount(pendingFile);
+      await freshAccount(pendingFile);
     } else {
       // a key from before this server started, or whose answer was lost,
       // that paired meanwhile
-      pairingKey ??= await storedAgentAccount(pendingFile, keyStore);
-      if (pairingKey && (await upstreamFor(pairingKey))) {
-        return finishPairing(pairingKey);
+      const pending = await storedAgentAccount(pendingFile, keyStore);
+      if (pending && (await upstreamFor(pending))) {
+        return finishPairing(pending);
       }
       // a code with a pending key pairs that key; otherwise the paired one serves
-      const client = pairingKey && code ? undefined : await linked();
+      const client = pending && code ? undefined : await linked();
       if (client) return connected(client);
     }
     if (!code) return showApprovalCode(limits);
-    pairingKey ??= await freshAccount(pendingFile);
+    const pairingKey = await pendingAccount();
     await agentApi(apiUrl, pairingKey).pair(
       code,
       clientName(),
       limits,
-      hostClientSoftware(),
+      await hostClientSoftware(),
     );
     return finishPairing(pairingKey);
   };
@@ -761,11 +797,10 @@ export const createDreamcashServer = ({
   // app, which connects it or gives it the connection a lost key had. A key
   // Dreamcash ever connected gets none, so the old key never asks.
   const showApprovalCode = async (limits: StartingLimits = {}) => {
-    pairingKey ??= await freshAccount(pendingFile);
-    const approval = await agentApi(apiUrl, pairingKey).approvalCode(
-      clientName(),
-      limits,
-    );
+    const approval = await agentApi(
+      apiUrl,
+      await pendingAccount(),
+    ).approvalCode(clientName(), limits);
     return disconnected
       ? text(
           { error: reconnectGuidance(approval), ...codeFields(approval) },
