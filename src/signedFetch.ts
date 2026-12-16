@@ -6,7 +6,13 @@ import {
   DREAMCASH_MCP_VERSION_HEADER,
 } from "./shared/constants";
 import type { LocalAccount } from "viem";
+import { setSignEntropy } from "viem/accounts";
 import { DREAMCASH_MCP_VERSION } from "./version";
+
+// Dreamcash refuses a signature it has seen as a replay. Without this, two
+// processes sharing a key that send the same call in the same millisecond
+// sign it alike, and the second reads its refusal as a disconnect.
+setSignEntropy(true);
 
 export type Fetch = (
   input: string | URL | Request,

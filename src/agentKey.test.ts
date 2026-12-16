@@ -245,7 +245,9 @@ describe.each(VAULTS)("a key kept in %s", (vault) => {
       paired.address,
     );
 
-    await adoptPendingKey(file, store);
+    await adoptPendingKey(pending.address, file, store);
+    // another process on this folder adopts it too: nothing is lost
+    await adoptPendingKey(pending.address, file, store);
     expect((await storedAgentAccount(file, store))?.address).toBe(
       pending.address,
     );

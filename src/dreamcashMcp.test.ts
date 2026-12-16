@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   mkdir,
@@ -519,6 +519,7 @@ describe("the MCP an agent talks to", () => {
     // clientInfo reported on upstream MCP initialize
     const initializedClients: { name?: string; version?: string }[] = [];
     const spentCodes = new Set<string>();
+    const seenSignatures = new Set<string>();
     const calls: string[] = [];
     // who signed each call
     const signedBy: string[] = [];
@@ -560,6 +561,12 @@ describe("the MCP an agent talks to", () => {
         const signer = await signerOf(request.clone());
         calls.push(`${request.method} ${pathname}`);
         signedBy.push(`${request.method} ${pathname} ${signer}`);
+        // as Dreamcash does: a signature seen before is a replay
+        const signature = request.headers.get(AI_AGENT_SIGNATURE_HEADER) ?? "";
+        if (request.method !== "GET" && seenSignatures.has(signature)) {
+          return new Response(null, { status: 401 });
+        }
+        seenSignatures.add(signature);
         if (pathname === "/api/ai-agent/key-renewal") {
           if (request.method === "GET") {
             const status = approved.has(signer)
@@ -955,6 +962,34 @@ describe("the MCP an agent talks to", () => {
     });
   });
 
+  test("adds the product it runs in to the name it reports, for this connection and after a restart", async () => {
+    const file = await keyFile();
+    const paired = await newAgentAccount(file);
+    const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+    dreamcash.approved.add(paired.address);
+    const agent = {
+      apiUrl: dreamcash.url,
+      keyFile: file,
+      clientInfo: { name: "Oset", version: "1.0" },
+    };
+    const { call } = await agentOf(agent);
+    await call("get_account");
+    expect(dreamcash.initializedClients.at(-1)?.name).toBe("Oset");
+
+    await call("connect_dreamcash", { runs_in: "OpenAI dots" });
+    expect(dreamcash.initializedClients.at(-1)).toEqual({
+      name: "Oset (OpenAI dots)",
+      version: "1.0",
+    });
+
+    const sessions = dreamcash.initializedClients.length;
+    await (await agentOf(agent)).call("get_account");
+    expect(dreamcash.initializedClients).toHaveLength(sessions + 1);
+    expect(dreamcash.initializedClients.at(-1)?.name).toBe(
+      "Oset (OpenAI dots)",
+    );
+  });
+
   describe("with its key gone", () => {
     test("makes a new key and shows the user its code, and works once they approved it", async () => {
       const file = await keyFile();
@@ -1065,6 +1100,97 @@ describe("the MCP an agent talks to", () => {
       expect(
         JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>,
       ).toMatchObject({ store: "dpapi", address: pending.address });
+    });
+  });
+
+  describe("with several processes on one key folder", () => {
+    test("two that start in the same millisecond both connect, and neither makes a new key", async () => {
+      const file = await keyFile();
+      const paired = await newAgentAccount(file);
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      dreamcash.approved.add(paired.address);
+      const agents = await Promise.all(
+        [1, 2].map(() => agentOf({ apiUrl: dreamcash.url, keyFile: file })),
+      );
+      const clock = spyOn(Date, "now").mockReturnValue(Date.now());
+      try {
+        const answers = await Promise.all(
+          agents.map(({ call }) => call("get_account")),
+        );
+        expect(answers.map(({ body }) => body)).toEqual([
+          { usd: 1 },
+          { usd: 1 },
+        ]);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(dreamcash.linkedKeys).toEqual([]);
+      expect(await storedAgentAccount(pendingKeyFile(file))).toBeUndefined();
+    });
+
+    test("one still on the old key takes the key another one paired, and a later disconnect still gets a new code", async () => {
+      const file = await keyFile();
+      const old = await newAgentAccount(file);
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      dreamcash.approved.add(old.address);
+      const [first, second] = await Promise.all(
+        [1, 2].map(() => agentOf({ apiUrl: dreamcash.url, keyFile: file })),
+      );
+      await second?.call("get_account");
+      dreamcash.revoke(old.address);
+      await first?.call("connect_dreamcash");
+      await second?.call("connect_dreamcash");
+      const fresh = await storedAgentAccount(pendingKeyFile(file));
+      dreamcash.approved.add(fresh?.address as string);
+      const codesShown = dreamcash.linkedKeys.length;
+
+      expect((await first?.call("get_account"))?.body).toEqual({ usd: 1 });
+      expect((await second?.call("connect_dreamcash"))?.body).toMatchObject({
+        connected: true,
+        key_address: fresh?.address,
+      });
+      expect((await second?.call("get_account"))?.body).toEqual({ usd: 1 });
+      expect(dreamcash.linkedKeys).toHaveLength(codesShown);
+      expect((await storedAgentAccount(file))?.address).toBe(fresh?.address);
+
+      dreamcash.revoke(fresh?.address as string);
+      expect((await second?.call("get_account"))?.body).toMatchObject({
+        error: { code: "disconnected" },
+        code_for_the_user: expect.any(String),
+      });
+      expect(dreamcash.linkedKeys.at(-1)).not.toBe(fresh?.address);
+    });
+
+    test("one whose key another one replaced while it ran calls again with the new key", async () => {
+      const file = await keyFile();
+      const old = await newAgentAccount(file);
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      dreamcash.approved.add(old.address);
+      const { call } = await agentOf({ apiUrl: dreamcash.url, keyFile: file });
+      await call("get_account");
+
+      const paired = await newAgentAccount(file);
+      dreamcash.revoke(old.address);
+      dreamcash.approved.add(paired.address);
+      expect((await call("get_account")).body.error.code).toBe("key_renewed");
+      expect((await call("get_account")).body).toEqual({ usd: 1 });
+      expect(dreamcash.linkedKeys).toEqual([]);
+    });
+
+    test("both may find the pending key approved at once, and it stays the agent's key", async () => {
+      const file = await keyFile();
+      const pending = await newAgentAccount(pendingKeyFile(file));
+      const dreamcash = fakeDreamcash({ tools: { get_account: { usd: 1 } } });
+      dreamcash.approved.add(pending.address);
+      const agents = await Promise.all(
+        [1, 2].map(() => agentOf({ apiUrl: dreamcash.url, keyFile: file })),
+      );
+      const answers = await Promise.all(
+        agents.map(({ call }) => call("get_account")),
+      );
+      expect(answers.map(({ body }) => body)).toEqual([{ usd: 1 }, { usd: 1 }]);
+      expect((await storedAgentAccount(file))?.address).toBe(pending.address);
+      expect(dreamcash.linkedKeys).toEqual([]);
     });
   });
 
