@@ -1415,7 +1415,7 @@
   {
     "name": "request_autonomous_trading",
     "title": "Trade without asking each time",
-    "description": "Ask the user to let you trade their main wallet on your own: they approve your key (the one your Dreamcash MCP keeps on your machine; Dreamcash never sees it) once in their Dreamcash app, and your request_* calls then place trades at once. The key trades until the expiry the user approves (days from now); it can't withdraw or move funds out of Hyperliquid, but on Hyperliquid itself, outside Dreamcash and its limits, it can trade any market and deposit into HLP. Up to three AIs trade on their own on the main wallet: your key takes a free place, and when every place holds another AI, the user picks one to replace in the app. It's the same approval as \"Agent skips approvals\" in the app, with the limits you passed when you connected filled in: call it only if the user asks you to send it to their app, or names limits after you connected and before approving (pass them here and the app's setup starts from them). Never call it after they approved to send limits: the limits are part of the one approval, and after it they're the user's to change in the app. Not for renewing a key they approved before: they tap Renew in the app, and this Dreamcash MCP makes a new key.",
+    "description": "Ask the user to let you trade their main wallet on your own: they approve your key (the one your Dreamcash MCP keeps on your machine; Dreamcash never sees it) once in their Dreamcash app, and your request_* calls then place trades at once. The key trades until the expiry the user approves (days from now); it can't withdraw or move funds out of Hyperliquid, but on Hyperliquid itself, outside Dreamcash and its limits, it can trade any market and deposit into HLP. Up to three AIs trade on their own on the main wallet: your key takes a free place, and when every place holds another AI, the user picks one to replace in the app. It's the same approval as \"Agent skips approvals\" in the app, with the limits you passed when you connected filled in: call it only if the user asks you to send it to their app, or names limits after you connected and before approving (pass them here and the app's setup starts from them). Never call it after they approved to send limits: the limits are part of the one approval, and after it they're the user's to change in the app. For a key they approved before, it asks them for a new key, which this Dreamcash MCP makes on your next call.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1428,7 +1428,7 @@
           "maximum": 180
         },
         "max_order_usd": {
-          "description": "The most one order may be worth (the position's value, not its margin), from a budget the user named: a $20 budget at up to 2x is 40.",
+          "description": "The most of the user's money one trade may use (its margin, before leverage), from a budget the user named: a $20 budget is 20, whatever the leverage; at 2x that trade's position is up to $40.",
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1000000000000
@@ -1440,7 +1440,7 @@
           "maximum": 50
         },
         "max_daily_usd": {
-          "description": "The most the user said you may trade in a day (what the orders are worth), only if they named one.",
+          "description": "The most of the user's money (margin, before leverage) the user said you may put into trades in a day, only if they named one.",
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1000000000000

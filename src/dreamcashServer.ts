@@ -85,7 +85,7 @@ const CONNECT_TOOL = {
       max_order_usd: {
         type: "number",
         description:
-          "The most one order may be worth (the position's value, not its margin), from a budget the user named: a $20 budget at up to 2x is 40.",
+          "The most of the user's money one trade may use (its margin, before leverage), from a budget the user named: a $20 budget is 20, whatever the leverage; at 2x that trade's position is up to $40.",
       },
       max_leverage: {
         type: "integer",
@@ -94,7 +94,7 @@ const CONNECT_TOOL = {
       max_daily_usd: {
         type: "number",
         description:
-          "The most the user said you may trade in a day (what the orders are worth), only if they named one.",
+          "The most of the user's money (margin, before leverage) the user said you may put into trades in a day, only if they named one.",
       },
     },
   },
