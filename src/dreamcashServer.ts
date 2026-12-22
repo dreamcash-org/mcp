@@ -60,7 +60,7 @@ ${AI_REPLY_STYLE}`;
 const CONNECT_TOOL = {
   name: "connect_dreamcash",
   title: "Connect to Dreamcash",
-  description: `Connects you to the user's Dreamcash account, so you can trade on your own once they let you. Call it with no code: it answers whether you're connected, and if not, gives a 6-character code to show the user, who enters it in their Dreamcash app under ${WHERE_THE_CODE_GOES} and approves you there. Then call it again the same way. It works the same after the user disconnected you. If the user named a budget or leverage for you, pass them: the app's setup for trading on your own starts from them, and the user still approves it there. again: true pairs a new key; if that fails, the package keeps the key it had, which works only while that connection is still on.`,
+  description: `Connects you to the user's Dreamcash account, so you can trade on your own once they let you. Call it with no code: it answers whether you're connected, and if not, gives a 6-character code to show the user, who enters it in their Dreamcash app under ${WHERE_THE_CODE_GOES} and approves you there. Then call it again the same way. It works the same after the user disconnected you. If the user named a budget or leverage for you, pass them: a new connection starts from them, and the user still approves it there. If the user connected you before, you keep the limits they set in the app, which only they change. again: true pairs a new key; if that fails, the package keeps the key it had, which works only while that connection is still on.`,
   inputSchema: {
     type: "object" as const,
     properties: {

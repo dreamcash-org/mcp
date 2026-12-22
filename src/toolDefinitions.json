@@ -1415,7 +1415,7 @@
   {
     "name": "request_autonomous_trading",
     "title": "Trade without asking each time",
-    "description": "Ask the user to let you trade their main wallet on your own: they approve your key (the one your Dreamcash MCP keeps on your machine; Dreamcash never sees it) once in their Dreamcash app, and your request_* calls then place trades at once. The key trades until the expiry the user approves (days from now); it can't withdraw or move funds out of Hyperliquid, but on Hyperliquid itself, outside Dreamcash and its limits, it can trade any market and deposit into HLP. Up to three AIs trade on their own on the main wallet: your key takes a free place, and when every place holds another AI, the user picks one to replace in the app. It's the same approval as \"Agent skips approvals\" in the app, with the limits you passed when you connected filled in: call it only if the user asks you to send it to their app, or names limits after you connected and before approving (pass them here and the app's setup starts from them). Never call it after they approved to send limits: the limits are part of the one approval, and after it they're the user's to change in the app. For a key they approved before, it asks them for a new key, which this Dreamcash MCP makes on your next call.",
+    "description": "Ask the user to let you trade their main wallet on your own, with a key of your own they approve once in their Dreamcash app; your request_* calls then place trades at once. The Dreamcash MCP passes no agent_address, proof_timestamp or proof: it uses the key it keeps on your machine. Any other agent calls it only if it can make and hold a private key and sign locally: make a new Ethereum (secp256k1) key, keep it on your machine and never send or show it (Dreamcash never needs it), and pass its address as agent_address, proof_timestamp (unix ms, now) and proof: that key's EIP-191 personal_sign of these 4 lines joined with \"\\n\": \"Dreamcash: register my trading key\", \"connection: <connection_id from get_status>\", \"key: <agent_address in lowercase>\", \"timestamp: <proof_timestamp>\" (taken for 10 minutes). If you can't hold a key, don't call it: tell the user in one line and keep asking for each trade. The key trades until the expiry the user approves (days from now); it can't withdraw or move funds out of Hyperliquid, but on Hyperliquid itself, outside Dreamcash and its limits, it can trade any market and deposit into HLP. Up to three AIs trade on their own on the main wallet: your key takes a free place, and when every place holds another AI, the user picks one to replace in the app. It's the same approval as \"Agent skips approvals\" in the app: call it when the user asks you to trade on your own or to send the approval to their app. It never sets limits: the user sets your limits (max leverage, max per trade, max per day) in their Dreamcash app. A key they approved before is never approved again: it takes a new key, which you name here (the Dreamcash MCP makes it itself on your next call).",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1427,28 +1427,26 @@
           "minimum": 1,
           "maximum": 180
         },
-        "max_order_usd": {
-          "description": "The most of the user's money one trade may use (its margin, before leverage), from a budget the user named: a $20 budget is 20, whatever the leverage; at 2x that trade's position is up to $40.",
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "maximum": 1000000000000
-        },
-        "max_leverage": {
-          "description": "The most leverage the user named, e.g. 2 for \"max 2x\".",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 50
-        },
-        "max_daily_usd": {
-          "description": "The most of the user's money (margin, before leverage) the user said you may put into trades in a day, only if they named one.",
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "maximum": 1000000000000
-        },
         "note": {
           "description": "One sentence on why you suggest this, shown to the user as your words.",
           "type": "string",
           "maxLength": 280
+        },
+        "agent_address": {
+          "description": "The address of the new key you made and hold. Not for the Dreamcash MCP.",
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "proof_timestamp": {
+          "description": "Unix milliseconds when you signed proof.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "proof": {
+          "description": "Your key's EIP-191 signature (0x, 65 bytes) of the message the description gives.",
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{130}$"
         }
       }
     },
