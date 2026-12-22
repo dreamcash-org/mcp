@@ -1314,7 +1314,7 @@ describe("the MCP an agent talks to", () => {
     });
   });
 
-  test("passes the limits the user named on, as the app's setup starts from them", async () => {
+  test("passes the limits the user named on, which a new connection starts from", async () => {
     const dreamcash = fakeDreamcash({});
     const { call } = await agentOf({
       apiUrl: dreamcash.url,
