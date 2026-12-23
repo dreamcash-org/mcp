@@ -10,10 +10,12 @@ a code: one their hosted connection hands the agent
 agent's own key, signs every call to Dreamcash's API with it, and carries out
 trade requests with that key after checking each plan against what the
 agent's own call asked for (`src/agentSafety.ts`). Pre-sign Hyperliquid `/info`
-reads (deduplicated and parallelized into at most two round trips) and
-locally-signed L1 `/exchange` actions go through the Dreamcash API's
-`/api/ai-connections/agent/trade-requests/:id/info` and `/send` relay routes
-(`src/agentRelayTransport.ts`) under a bounded tool-call time budget that
+reads (deduplicated and parallelized into at most two round trips) go to
+Hyperliquid itself first, sharing one 2.5 s deadline per request; after a
+failed or late direct read, that request's reads go through the Dreamcash API's
+`/api/ai-connections/agent/trade-requests/:id/info` relay, which the check
+then trusts. Locally-signed L1 `/exchange` actions always go through its `/send`
+relay route (`src/agentRelayTransport.ts`) under a bounded tool-call time budget that
 reports `not-sent` if time runs out before signing; the private key never leaves
 the agent's machine.
 

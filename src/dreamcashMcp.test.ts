@@ -21,6 +21,7 @@ import {
 } from "./shared/constants";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { HttpRequestError, type IRequestTransport } from "@nktkas/hyperliquid";
 import { type Hex, recoverMessageAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
@@ -53,6 +54,14 @@ const keyFile = async () => {
   const dir = await mkdtemp(join(tmpdir(), "dreamcash-mcp-"));
   dirs.push(dir);
   return join(dir, "nested", "agent-key.json");
+};
+
+// the pre-sign check falls back to the API's /info relay when Hyperliquid fails
+const UNREACHABLE_HYPERLIQUID: IRequestTransport = {
+  isTestnet: false,
+  request: async () => {
+    throw new HttpRequestError();
+  },
 };
 
 const realFetch = globalThis.fetch;
@@ -443,16 +452,21 @@ describe("the MCP an agent talks to", () => {
     keyFile,
     keyStore = KEY_FILE_ONLY,
     clientInfo = { name: "test-agent", version: "0" },
+    hyperliquidReads = UNREACHABLE_HYPERLIQUID,
   }: {
     apiUrl: string;
     keyFile: string;
     keyStore?: KeyStore;
+    hyperliquidReads?: IRequestTransport;
     clientInfo?: { name: string; version: string };
   }) => {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await createDreamcashServer({ apiUrl, keyFile, keyStore }).connect(
-      serverSide,
-    );
+    await createDreamcashServer({
+      apiUrl,
+      keyFile,
+      keyStore,
+      hyperliquidReads,
+    }).connect(serverSide);
     const client = new Client(clientInfo);
     let toolListChanges = 0;
     client.setNotificationHandler("notifications/tools/list_changed", () => {
@@ -1427,7 +1441,7 @@ describe("the MCP an agent talks to", () => {
     ]);
   });
 
-  test("executes a HIP-3 close end-to-end through the API's /info and /send routes with no direct Hyperliquid calls", async () => {
+  test("executes a HIP-3 close end-to-end through the API's /info and /send routes when Hyperliquid can't be read directly", async () => {
     const file = await keyFile();
     const key = await newAgentAccount(file);
     const id = "6b2dee83-6845-4c03-bf2e-6fe7ebe11ad7";

@@ -112,15 +112,71 @@ const toTransportError = (error: unknown): HttpRequestError => {
   return new HttpRequestError(undefined, { cause: error });
 };
 
-/** Info and Exchange clients for one claimed trade request, relayed through Dreamcash's API */
+// The pre-sign check reads Hyperliquid itself so it need not trust our API's
+// answers; some hosts reach it too slowly (30-60 s), so the direct reads share
+// one deadline per request and, once one fails or it passes, every later read
+// of that request goes through the relay.
+export const DIRECT_READS_BUDGET_MS = 2_500;
+
+const directFirstReads = (
+  direct: IRequestTransport,
+  relay: IRequestTransport,
+  budgetMs: number,
+): IRequestTransport => {
+  let deadline: AbortSignal | undefined;
+  let directGaveUp = false;
+  return {
+    isTestnet: relay.isTestnet,
+    async request<T>(
+      endpoint: "info" | "exchange" | "explorer",
+      payload: unknown,
+      signal?: AbortSignal,
+    ): Promise<T> {
+      if (endpoint !== "info" || directGaveUp) {
+        return relay.request<T>(endpoint, payload, signal);
+      }
+      deadline ??= AbortSignal.timeout(budgetMs);
+      try {
+        return await direct.request<T>(
+          endpoint,
+          payload,
+          combineSignals(signal, deadline),
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        directGaveUp = true;
+        return relay.request<T>(endpoint, payload, signal);
+      }
+    },
+  };
+};
+
+/**
+ * Info and Exchange clients for one claimed trade request. Exchange calls go
+ * through Dreamcash's API; info reads go to `directReads` (Hyperliquid itself)
+ * first when given, else through the API.
+ */
 export const createAgentRelayClients = (
   api: Pick<AgentApi, "hlInfo" | "hlSend">,
   tradeRequestId: string,
-  options?: { isTestnet?: boolean; getSignal?: () => AbortSignal | undefined },
+  {
+    directReads,
+    directReadsBudgetMs = DIRECT_READS_BUDGET_MS,
+    ...options
+  }: {
+    isTestnet?: boolean;
+    getSignal?: () => AbortSignal | undefined;
+    directReads?: IRequestTransport;
+    directReadsBudgetMs?: number;
+  } = {},
 ) => {
   const transport = createAgentRelayTransport(api, tradeRequestId, options);
   return {
-    info: new InfoClient({ transport }),
+    info: new InfoClient({
+      transport: directReads
+        ? directFirstReads(directReads, transport, directReadsBudgetMs)
+        : transport,
+    }),
     exchangeSignedBy: (wallet: AbstractWallet) =>
       new ExchangeClient({ transport, wallet }),
   };

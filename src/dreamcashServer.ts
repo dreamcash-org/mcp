@@ -15,6 +15,7 @@ import {
   Server,
   type Tool,
 } from "@modelcontextprotocol/server";
+import type { IRequestTransport } from "@nktkas/hyperliquid";
 import type { LocalAccount } from "viem";
 import {
   type TpslKind,
@@ -492,10 +493,13 @@ export const createDreamcashServer = ({
   apiUrl,
   keyFile,
   keyStore,
+  hyperliquidReads,
 }: {
   apiUrl: string;
   keyFile: string;
   keyStore: KeyStore;
+  // Hyperliquid's own /info, read first by the pre-sign check
+  hyperliquidReads: IRequestTransport;
 }) => {
   const server = new Server(
     {
@@ -822,7 +826,9 @@ export const createDreamcashServer = ({
     deadlineAt: number,
   ) => {
     const api = agentApi(apiUrl, key);
-    const { info, exchangeSignedBy } = createAgentRelayClients(api, id);
+    const { info, exchangeSignedBy } = createAgentRelayClients(api, id, {
+      directReads: hyperliquidReads,
+    });
     try {
       const outcome = await executeTradeRequest({
         id,
