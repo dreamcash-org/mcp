@@ -2,7 +2,10 @@
 import { describe, expect, mock, test } from "bun:test";
 import { HttpRequestError, type IRequestTransport } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
-import { createAgentRelayClients } from "./agentRelayTransport";
+import {
+  createAgentRelayClients,
+  directReadsFrom,
+} from "./agentRelayTransport";
 
 const ID = "4b7f0a52-3f1c-4a3e-9d55-0c1f3c2b9e10";
 const AGENT = privateKeyToAccount(`0x${"1".repeat(64)}`);
@@ -20,6 +23,7 @@ const relayApi = () => ({
 
 const directReads = (
   answer: (payload: { type: string }, signal?: AbortSignal) => Promise<unknown>,
+  options?: Parameters<typeof directReadsFrom>[1],
 ) => {
   const types: string[] = [];
   const transport: IRequestTransport = {
@@ -33,7 +37,7 @@ const directReads = (
       return (await answer(payload as { type: string }, signal)) as T;
     },
   };
-  return { transport, types };
+  return { reads: directReadsFrom(transport, options), types };
 };
 
 const hangsUntilAborted = (_payload: unknown, signal?: AbortSignal) =>
@@ -46,7 +50,7 @@ describe("the pre-sign check's Hyperliquid reads", () => {
     const api = relayApi();
     const direct = directReads(async ({ type }) => ({ from: "direct", type }));
     const { info } = createAgentRelayClients(api, ID, {
-      directReads: direct.transport,
+      directReads: direct.reads,
     });
 
     expect<unknown>(await info.allMids()).toEqual({
@@ -67,7 +71,7 @@ describe("the pre-sign check's Hyperliquid reads", () => {
       throw new HttpRequestError();
     });
     const { info } = createAgentRelayClients(api, ID, {
-      directReads: direct.transport,
+      directReads: direct.reads,
     });
 
     expect<unknown>(await info.allMids()).toEqual({
@@ -81,10 +85,9 @@ describe("the pre-sign check's Hyperliquid reads", () => {
 
   test("share one deadline for the whole check: a slow direct read falls back to the API when it passes", async () => {
     const api = relayApi();
-    const direct = directReads(hangsUntilAborted);
+    const direct = directReads(hangsUntilAborted, { budgetMs: 20 });
     const { info } = createAgentRelayClients(api, ID, {
-      directReads: direct.transport,
-      directReadsBudgetMs: 20,
+      directReads: direct.reads,
     });
 
     const startedAt = Date.now();
@@ -103,7 +106,7 @@ describe("the pre-sign check's Hyperliquid reads", () => {
     const api = relayApi();
     const direct = directReads(hangsUntilAborted);
     const { info } = createAgentRelayClients(api, ID, {
-      directReads: direct.transport,
+      directReads: direct.reads,
     });
     const controller = new AbortController();
 
@@ -117,7 +120,7 @@ describe("the pre-sign check's Hyperliquid reads", () => {
     const api = relayApi();
     const direct = directReads(async ({ type }) => ({ from: "direct", type }));
     const { exchangeSignedBy } = createAgentRelayClients(api, ID, {
-      directReads: direct.transport,
+      directReads: direct.reads,
     });
 
     await exchangeSignedBy(AGENT).cancel(
@@ -126,5 +129,59 @@ describe("the pre-sign check's Hyperliquid reads", () => {
     );
     expect(api.hlSend).toHaveBeenCalledTimes(1);
     expect(direct.types).toEqual([]);
+  });
+
+  test("after a failed direct read, later requests read through the API until the pause ends, then try Hyperliquid again", async () => {
+    let failing = true;
+    const direct = directReads(
+      async ({ type }) => {
+        if (failing) throw new HttpRequestError();
+        return { from: "direct", type };
+      },
+      { pauseMs: 60_000 },
+    );
+    const firstRequest = createAgentRelayClients(relayApi(), ID, {
+      directReads: direct.reads,
+    });
+    await firstRequest.info.allMids();
+    failing = false;
+
+    const nextRequest = createAgentRelayClients(relayApi(), ID, {
+      directReads: direct.reads,
+    });
+    expect<unknown>(await nextRequest.info.meta()).toEqual({
+      from: "relay",
+      type: "meta",
+    });
+    expect(direct.types).toEqual(["allMids"]);
+
+    direct.reads.pausedUntil = Date.now() - 1;
+    const afterPause = createAgentRelayClients(relayApi(), ID, {
+      directReads: direct.reads,
+    });
+    expect<unknown>(await afterPause.info.meta()).toEqual({
+      from: "direct",
+      type: "meta",
+    });
+  });
+
+  test("a failed direct read moves the request's other direct reads to the API at once", async () => {
+    const api = relayApi();
+    const direct = directReads(
+      ({ type }, signal) =>
+        type === "allMids"
+          ? Promise.reject(new HttpRequestError())
+          : hangsUntilAborted(undefined, signal),
+      { budgetMs: 60_000 },
+    );
+    const { info } = createAgentRelayClients(api, ID, {
+      directReads: direct.reads,
+    });
+
+    const startedAt = Date.now();
+    const [meta, mids] = await Promise.all([info.meta(), info.allMids()]);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect<unknown>(meta).toEqual({ from: "relay", type: "meta" });
+    expect<unknown>(mids).toEqual({ from: "relay", type: "allMids" });
   });
 });

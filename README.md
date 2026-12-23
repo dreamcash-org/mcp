@@ -207,7 +207,9 @@ the same code rather than an error to retry.
   funds. So keep the key as safe as the money on your main wallet, and pick a
   short key life. Before it signs a trade, this server checks that it is the
   one the agent asked for, on your main wallet, at prices within 10% of
-  Hyperliquid's live price.
+  Hyperliquid's live price. For that check it reads `api.hyperliquid.xyz`
+  directly, sending your wallet's and the agent key's addresses; when that
+  host can't be reached, it reads through the Dreamcash API instead.
 - **Enter only a code your own agent or its sign-in page just showed you.**
   Anyone can get a code for their own agent and send it to you: approving it
   would connect their agent to your account. The app shows the agent's name

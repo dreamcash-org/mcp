@@ -174,6 +174,7 @@ const fakeApi = (
 const run = (
   api: ReturnType<typeof fakeApi>,
   cancel: () => Promise<unknown> = async () => ({ status: "ok" }),
+  hyperliquid: object = info,
 ) => {
   const exchange = {
     cancel: mock(cancel),
@@ -186,7 +187,7 @@ const run = (
       asked: askedCancel,
       agentAddress: KEY,
       api: api as never,
-      info: info as never,
+      info: hyperliquid as never,
       exchange: exchange as never,
       sleep: async () => undefined,
     }),
@@ -259,14 +260,50 @@ describe("executeTradeRequest", () => {
     );
   });
 
-  test("signs nothing for a wallet its key doesn't trade for", async () => {
-    const api = fakeApi(["PENDING", "FAILED"], cancelPlan, {
-      walletAddress: OTHER_WALLET,
+  test("signs nothing when it can't read Hyperliquid to check the plan", async () => {
+    const api = fakeApi(["PENDING", "FAILED"]);
+    const { exchange, outcome } = run(api, undefined, {
+      ...info,
+      meta: async () => {
+        throw new Error("fetch failed");
+      },
     });
-    const { exchange, outcome } = run(api);
-    expect((await outcome).refused).toContain("your key trades for");
+    expect((await outcome).refused).toContain(
+      "couldn't check it against Hyperliquid: fetch failed",
+    );
     expect(exchange.cancel).not.toHaveBeenCalled();
     expect(api.notSent).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports a follow-up step Hyperliquid refused after the request's own action went through", async () => {
+    const withFollowUp: TradePlan = {
+      steps: [
+        ...cancelPlan.steps,
+        step({
+          method: "cancel",
+          params: { cancels: [{ a: 0, o: 77 }] },
+          role: "follow_up",
+          purpose: "remove the old stop-loss",
+        }),
+      ],
+    };
+    const api = fakeApi(["PENDING", "EXECUTED"], withFollowUp);
+    const answers = [
+      async () => ({ status: "ok" }),
+      async () => {
+        throw new ApiRequestError({ status: "err", response: "never placed" });
+      },
+    ];
+    const { exchange, outcome } = run(api, () => answers.shift()?.() as never);
+    expect(await outcome).toMatchObject({
+      request: { status: "EXECUTED" },
+      followUpProblem: expect.stringContaining(
+        "couldn't remove the old stop-loss",
+      ),
+    });
+    expect(exchange.cancel).toHaveBeenCalledTimes(2);
+    expect(api.sent).toHaveBeenCalledWith(ID);
+    expect(api.notSent).not.toHaveBeenCalled();
   });
 
   test("reports nothing when Hyperliquid's answer was lost", async () => {
@@ -360,6 +397,25 @@ describe("checkAgentPlan", () => {
       "an outcome with no live price",
       order(100_000_120, true, "0.5"),
       "no live price",
+    ],
+    [
+      "an order whose price isn't a number",
+      order(0, true, "NaN", "BTC"),
+      "priced at NaN",
+    ],
+    [
+      "a moved order far worse than the live price",
+      step({
+        method: "modify",
+        params: { oid: 88, order: limit(0, true, "120000") },
+        market: "BTC",
+      }),
+      "worse than the live price",
+    ],
+    [
+      "a trigger set at no price",
+      orderStep([trigger(false, "0", "sl")]),
+      "a trigger is set at 0",
     ],
     [
       "a trigger that can open a position",
@@ -464,11 +520,12 @@ describe("checkAgentRequest", () => {
   const btcLong = ({
     entry = limit(0, true, "101000", "0.01"),
     leverage = 5,
+    isCross = false,
     legs = [trigger(false, "110000", "tp")],
   } = {}) => [
     step({
       method: "updateLeverage",
-      params: { asset: 0, isCross: false, leverage },
+      params: { asset: 0, isCross, leverage },
       role: "setup",
     }),
     orderStep([entry], "BTC"),
@@ -510,6 +567,19 @@ describe("checkAgentRequest", () => {
       "request_cancel_order",
       { market: "BTC", order_id: 77 },
       cancelPlan.steps,
+    ],
+    [
+      "a short's stop-loss that replaces the one before it",
+      "request_set_tp_sl",
+      { market: "BTC", stop_loss_price: 105000 },
+      [
+        orderStep([trigger(true, "105000", "sl")], "BTC"),
+        step({
+          method: "cancel",
+          params: { cancels: [{ a: 0, o: 5 }] },
+          role: "follow_up",
+        }),
+      ],
     ],
     [
       "a moved order",
@@ -575,6 +645,12 @@ describe("checkAgentRequest", () => {
       [orderStep([limit(100_000_100, true, "0.55", "18")])],
     ],
     [
+      "a prediction sell of a share of the holding",
+      "request_prediction_order",
+      { outcome_id: 10, side: "yes", action: "sell", percent: 50 },
+      [orderStep([limit(100_000_100, false, "0.48", "18")])],
+    ],
+    [
       "an HLP deposit",
       "request_vault_transfer",
       {
@@ -624,7 +700,7 @@ describe("checkAgentRequest", () => {
       "another kind than asked",
       () =>
         check("request_order", BTC_LONG, btcLong(), {
-          recorded: { kind: "CLOSE", params: { percent: 100, slippagePct: 2 } },
+          recorded: { kind: "CLOSE" },
         }),
       "isn't the one you asked for",
     ],
@@ -691,6 +767,31 @@ describe("checkAgentRequest", () => {
       "not the 5x isolated you asked",
     ],
     [
+      "cross margin where an order's is isolated",
+      () => check("request_order", BTC_LONG, btcLong({ isCross: true })),
+      "it sets 5x cross",
+    ],
+    [
+      "an order within the size asked but far worse than the live price",
+      () =>
+        check(
+          "request_order",
+          BTC_LONG,
+          btcLong({ entry: limit(0, true, "120000", "0.008") }),
+        ),
+      "worse than the live price",
+    ],
+    [
+      "a take-profit that trades the position's own side",
+      () =>
+        check(
+          "request_order",
+          BTC_LONG,
+          btcLong({ legs: [trigger(true, "110000", "tp")] }),
+        ),
+      "the position's own side",
+    ],
+    [
       "an order on another market",
       () =>
         check("request_order", BTC_LONG, [
@@ -749,6 +850,44 @@ describe("checkAgentRequest", () => {
       "more than 50%",
     ],
     [
+      "a stop-loss set by a close",
+      () =>
+        check("request_close_position", { market: "BTC" }, [
+          orderStep(
+            [
+              limit(0, true, "101000", "0.01", true),
+              trigger(true, "105000", "sl"),
+            ],
+            "BTC",
+          ),
+        ]),
+      "sets a sl you didn't ask for",
+    ],
+    [
+      "a close-all order that isn't reduce-only",
+      () =>
+        check("request_close_all", {}, [
+          orderStep([limit(0, true, "101000", "0.01")]),
+        ]),
+      "isn't reduce-only",
+    ],
+    [
+      "an order placed by a TP/SL request",
+      () =>
+        check("request_set_tp_sl", { market: "BTC", stop_loss_price: 105000 }, [
+          orderStep([limit(0, true, "101000", "0.01", true)], "BTC"),
+        ]),
+      "not only a take-profit or stop-loss",
+    ],
+    [
+      "a TP/SL request's stop-loss at another price",
+      () =>
+        check("request_set_tp_sl", { market: "BTC", stop_loss_price: 105000 }, [
+          orderStep([trigger(true, "120000", "sl")], "BTC"),
+        ]),
+      "triggers at 120000, not 105000",
+    ],
+    [
       "a cancel of another order",
       () =>
         check("request_cancel_order", { market: "BTC", order_id: 77 }, [
@@ -768,38 +907,68 @@ describe("checkAgentRequest", () => {
         ]),
       "doesn't modify",
     ],
-    [
-      "a move that flips the order's side",
-      () =>
-        check(
-          "request_modify_order",
-          { market: "BTC", order_id: 88, price: 101000 },
-          [
-            step({
-              method: "modify",
-              params: { oid: 88, order: limit(0, false, "101000", "0.002") },
-              market: "BTC",
-            }),
-          ],
-        ),
-      "side or kind",
-    ],
-    [
-      "a move that grows the order",
-      () =>
-        check(
-          "request_modify_order",
-          { market: "BTC", order_id: 88, price: 98000 },
-          [
-            step({
-              method: "modify",
-              params: { oid: 88, order: limit(0, true, "98000", "1") },
-              market: "BTC",
-            }),
-          ],
-        ),
-      "bigger than you asked",
-    ],
+    ...(
+      [
+        [
+          "a move that flips the order's side",
+          { order_id: 88, price: 101000 },
+          { oid: 88, order: limit(0, false, "101000", "0.002") },
+          "side or kind",
+        ],
+        [
+          "a move that grows the order",
+          { order_id: 88, price: 98000 },
+          { oid: 88, order: limit(0, true, "98000", "1") },
+          "bigger than you asked",
+        ],
+        [
+          "a move of another order than asked",
+          { order_id: 88, price: 98000 },
+          { oid: 89, order: limit(0, true, "98000", "0.002") },
+          "moves order 89, not 88",
+        ],
+        [
+          "a move of an order the account doesn't have",
+          { order_id: 77, price: 98000 },
+          { oid: 77, order: limit(0, true, "98000", "0.002") },
+          "order 77 isn't yours",
+        ],
+        [
+          "a move that makes the order reduce-only",
+          { order_id: 88, price: 98000 },
+          { oid: 88, order: limit(0, true, "98000", "0.002", true) },
+          "side or kind",
+        ],
+        [
+          "a move that turns the order into a trigger",
+          { order_id: 88, price: 98000 },
+          { oid: 88, order: trigger(true, "98000", "tp", { r: false }) },
+          "side or kind",
+        ],
+        [
+          "a move to another price than asked",
+          { order_id: 88, price: 98000 },
+          { oid: 88, order: limit(0, true, "99000", "0.002") },
+          "to 99000, not 98000",
+        ],
+        [
+          "a move worth more than the size asked",
+          { order_id: 88, price: 98000, size_usd: 100 },
+          { oid: 88, order: limit(0, true, "98000", "0.002") },
+          "bigger than you asked",
+        ],
+      ] as const
+    ).map(
+      ([name, args, params, message]) =>
+        [
+          name,
+          () =>
+            check("request_modify_order", { market: "BTC", ...args }, [
+              step({ method: "modify", params, market: "BTC" }),
+            ]),
+          message,
+        ] as const,
+    ),
     [
       "a leverage change that moves margin",
       () =>
@@ -835,6 +1004,51 @@ describe("checkAgentRequest", () => {
           [orderStep([limit(10_000, false, "0.19", "95")], "PURR/USDC")],
         ),
       "the other side",
+    ],
+    [
+      "a spot buy worth more than asked",
+      () =>
+        check(
+          "request_spot_order",
+          { market: "PURR", side: "buy", size_usd: 20 },
+          [orderStep([limit(10_000, true, "0.21", "200")], "PURR/USDC")],
+        ),
+      "over the $20 you asked",
+    ],
+    [
+      "a prediction buy worth more than asked",
+      () =>
+        check(
+          "request_prediction_order",
+          { outcome_id: 10, side: "yes", action: "buy", size_usd: 10 },
+          [orderStep([limit(100_000_100, true, "0.55", "40")])],
+        ),
+      "over the $10 you asked",
+    ],
+    [
+      "the yes side of an outcome where no was asked",
+      () =>
+        check(
+          "request_prediction_order",
+          { outcome_id: 10, side: "no", action: "buy", size_usd: 10 },
+          [orderStep([limit(100_000_100, true, "0.55", "18")])],
+        ),
+      "not outcome 10 no",
+    ],
+    [
+      "a vault withdrawal where a deposit was asked",
+      () =>
+        check(
+          "request_vault_transfer",
+          { vault_address: HLP, direction: "deposit", amount_usd: 100 },
+          [
+            step({
+              method: "vaultTransfer",
+              params: { vaultAddress: HLP, isDeposit: false, usd: 100_000_000 },
+            }),
+          ],
+        ),
+      "withdraws from vault",
     ],
     [
       "another outcome than asked",
@@ -996,6 +1210,58 @@ describe("time budget", () => {
     );
     expect(outcome.refused).toContain("timed out");
     expect(outcome.request.status).toBe("FAILED");
+  });
+
+  test("reads which account the key trades for on every check, never from an earlier answer", async () => {
+    const roles: string[] = [];
+    const counting = {
+      ...info,
+      userRole: async (params: { user: string }) => {
+        roles.push(params.user);
+        return info.userRole(params);
+      },
+    };
+    for (let i = 0; i < 2; i++) {
+      const { outcome } = run(
+        fakeApi(["PENDING", "EXECUTED"]),
+        undefined,
+        counting,
+      );
+      expect((await outcome).refused).toBeUndefined();
+    }
+    expect(roles).toEqual([KEY, KEY]);
+  });
+
+  test.each([
+    ["a short check reads through the API alone", 12_000, false],
+    ["a long check reads Hyperliquid first", 30_000, true],
+  ])("%s", async (_label, budgetMs, readsDirect) => {
+    let directReads = 0;
+    const directFirst = {
+      ...info,
+      userRole: async (...args: Parameters<typeof info.userRole>) => {
+        directReads += 1;
+        return info.userRole(...args);
+      },
+    };
+    const api = fakeApi(["PENDING", "EXECUTED"]);
+    const exchange = { cancel: mock(async () => ({ status: "ok" })) };
+
+    const outcome = await executeTradeRequest({
+      id: ID,
+      asked: askedCancel,
+      agentAddress: KEY,
+      api: api as never,
+      info: directFirst as never,
+      relayInfo: info as never,
+      exchange: exchange as never,
+      budgetMs,
+      sleep: async () => undefined,
+    });
+
+    expect(outcome.refused).toBeUndefined();
+    expect(exchange.cancel).toHaveBeenCalledTimes(1);
+    expect(directReads > 0).toBe(readsDirect);
   });
 
   test("reports notSent without signing when total budget is already exhausted after claim", async () => {

@@ -33,10 +33,7 @@ const combineSignals = (
 export const createAgentRelayTransport = (
   api: Pick<AgentApi, "hlInfo" | "hlSend">,
   tradeRequestId: string,
-  {
-    isTestnet = false,
-    getSignal,
-  }: { isTestnet?: boolean; getSignal?: () => AbortSignal | undefined } = {},
+  { isTestnet = false }: { isTestnet?: boolean } = {},
 ): IRequestTransport => {
   let nextStepIndex = 0;
 
@@ -47,13 +44,12 @@ export const createAgentRelayTransport = (
       payload: unknown,
       signal?: AbortSignal,
     ): Promise<T> {
-      const effectiveSignal = combineSignals(signal, getSignal?.());
       if (endpoint === "info") {
         try {
           return (await api.hlInfo(
             tradeRequestId,
             payload as Record<string, unknown>,
-            effectiveSignal,
+            signal,
           )) as T;
         } catch (error) {
           throw toTransportError(error);
@@ -89,7 +85,7 @@ export const createAgentRelayTransport = (
           expiresAfter: raw.expiresAfter,
         };
         try {
-          return (await api.hlSend(tradeRequestId, body, effectiveSignal)) as T;
+          return (await api.hlSend(tradeRequestId, body, signal)) as T;
         } catch (error) {
           throw toTransportError(error);
         }
@@ -113,18 +109,38 @@ const toTransportError = (error: unknown): HttpRequestError => {
 };
 
 // The pre-sign check reads Hyperliquid itself so it need not trust our API's
-// answers; some hosts reach it too slowly (30-60 s), so the direct reads share
-// one deadline per request and, once one fails or it passes, every later read
-// of that request goes through the relay.
+// answers. Some hosts reach it too slowly (30-60 s), so a request's direct
+// reads share one deadline, and once one fails or runs late the rest of that
+// request and every request for the next few minutes read through the relay.
 export const DIRECT_READS_BUDGET_MS = 2_500;
+export const DIRECT_READS_PAUSE_MS = 5 * 60_000;
+// a check with less time left skips the direct reads, so a late one can't
+// eat the time the relay needs
+export const DIRECT_READS_MIN_CHECK_MS = 6_000;
+
+/** Hyperliquid's own /info, and until when it is skipped after a slow answer; one per process */
+export type DirectReads = {
+  transport: IRequestTransport;
+  budgetMs: number;
+  pauseMs: number;
+  pausedUntil: number;
+};
+
+export const directReadsFrom = (
+  transport: IRequestTransport,
+  {
+    budgetMs = DIRECT_READS_BUDGET_MS,
+    pauseMs = DIRECT_READS_PAUSE_MS,
+  }: { budgetMs?: number; pauseMs?: number } = {},
+): DirectReads => ({ transport, budgetMs, pauseMs, pausedUntil: 0 });
 
 const directFirstReads = (
-  direct: IRequestTransport,
+  direct: DirectReads,
   relay: IRequestTransport,
-  budgetMs: number,
 ): IRequestTransport => {
+  // a failed direct read moves this request's other direct reads to the relay at once
+  const giveUp = new AbortController();
   let deadline: AbortSignal | undefined;
-  let directGaveUp = false;
   return {
     isTestnet: relay.isTestnet,
     async request<T>(
@@ -132,19 +148,27 @@ const directFirstReads = (
       payload: unknown,
       signal?: AbortSignal,
     ): Promise<T> {
-      if (endpoint !== "info" || directGaveUp) {
+      if (
+        endpoint !== "info" ||
+        giveUp.signal.aborted ||
+        Date.now() < direct.pausedUntil
+      ) {
         return relay.request<T>(endpoint, payload, signal);
       }
-      deadline ??= AbortSignal.timeout(budgetMs);
+      deadline ??= AbortSignal.any([
+        giveUp.signal,
+        AbortSignal.timeout(direct.budgetMs),
+      ]);
       try {
-        return await direct.request<T>(
+        return await direct.transport.request<T>(
           endpoint,
           payload,
           combineSignals(signal, deadline),
         );
       } catch (error) {
         if (signal?.aborted) throw error;
-        directGaveUp = true;
+        direct.pausedUntil = Date.now() + direct.pauseMs;
+        giveUp.abort();
         return relay.request<T>(endpoint, payload, signal);
       }
     },
@@ -152,31 +176,25 @@ const directFirstReads = (
 };
 
 /**
- * Info and Exchange clients for one claimed trade request. Exchange calls go
- * through Dreamcash's API; info reads go to `directReads` (Hyperliquid itself)
- * first when given, else through the API.
+ * Info and Exchange clients for one claimed trade request. Exchange calls and
+ * `relayInfo` go through Dreamcash's API; `info` reads Hyperliquid itself
+ * first when `directReads` is given.
  */
 export const createAgentRelayClients = (
   api: Pick<AgentApi, "hlInfo" | "hlSend">,
   tradeRequestId: string,
   {
     directReads,
-    directReadsBudgetMs = DIRECT_READS_BUDGET_MS,
     ...options
-  }: {
-    isTestnet?: boolean;
-    getSignal?: () => AbortSignal | undefined;
-    directReads?: IRequestTransport;
-    directReadsBudgetMs?: number;
-  } = {},
+  }: { isTestnet?: boolean; directReads?: DirectReads } = {},
 ) => {
   const transport = createAgentRelayTransport(api, tradeRequestId, options);
+  const relayInfo = new InfoClient({ transport });
   return {
-    info: new InfoClient({
-      transport: directReads
-        ? directFirstReads(directReads, transport, directReadsBudgetMs)
-        : transport,
-    }),
+    info: directReads
+      ? new InfoClient({ transport: directFirstReads(directReads, transport) })
+      : relayInfo,
+    relayInfo,
     exchangeSignedBy: (wallet: AbstractWallet) =>
       new ExchangeClient({ transport, wallet }),
   };
