@@ -15,6 +15,7 @@ import {
   Server,
   type Tool,
 } from "@modelcontextprotocol/server";
+import type { IRequestTransport } from "@nktkas/hyperliquid";
 import type { LocalAccount } from "viem";
 import {
   type TpslKind,
@@ -41,7 +42,10 @@ import {
   storedAgentAccount,
   storedRunsIn,
 } from "./agentKey";
-import { createAgentRelayClients } from "./agentRelayTransport";
+import {
+  createAgentRelayClients,
+  directReadsFrom,
+} from "./agentRelayTransport";
 import { type AskedRequest, askedRequest } from "./agentSafety";
 import { executeTradeRequest, KeyApprovalRequest } from "./executeTradeRequest";
 import { signedFetch } from "./signedFetch";
@@ -492,10 +496,13 @@ export const createDreamcashServer = ({
   apiUrl,
   keyFile,
   keyStore,
+  hyperliquidReads,
 }: {
   apiUrl: string;
   keyFile: string;
   keyStore: KeyStore;
+  // Hyperliquid's own /info, read first by the pre-sign check
+  hyperliquidReads: IRequestTransport;
 }) => {
   const server = new Server(
     {
@@ -516,6 +523,8 @@ export const createDreamcashServer = ({
       instructions: INSTRUCTIONS,
     },
   );
+  // a slow Hyperliquid read pauses direct reads for every later request too
+  const directReads = directReadsFrom(hyperliquidReads);
   const pendingFile = pendingKeyFile(keyFile);
   const renewalFile = renewalKeyFile(keyFile);
   // the paired key
@@ -822,7 +831,11 @@ export const createDreamcashServer = ({
     deadlineAt: number,
   ) => {
     const api = agentApi(apiUrl, key);
-    const { info, exchangeSignedBy } = createAgentRelayClients(api, id);
+    const { info, relayInfo, exchangeSignedBy } = createAgentRelayClients(
+      api,
+      id,
+      { directReads },
+    );
     try {
       const outcome = await executeTradeRequest({
         id,
@@ -830,6 +843,7 @@ export const createDreamcashServer = ({
         agentAddress: key.address,
         api,
         info,
+        relayInfo,
         exchange: exchangeSignedBy(key),
         budgetMs: Math.max(0, deadlineAt - Date.now()),
       });

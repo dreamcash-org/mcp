@@ -5,6 +5,7 @@ import {
   checkAgentRequest,
   UnsafePlanError,
 } from "./agentSafety";
+import { DIRECT_READS_MIN_CHECK_MS } from "./agentRelayTransport";
 import { messageOf, sleep as defaultSleep } from "./util";
 
 type Info = Parameters<typeof checkAgentRequest>[0]["info"];
@@ -64,6 +65,7 @@ export const executeTradeRequest = async ({
   agentAddress,
   api,
   info,
+  relayInfo = info,
   exchange,
   budgetMs = DEFAULT_TRADE_BUDGET_MS,
   preSignBudgetMs = PRE_SIGN_BUDGET_MS,
@@ -76,6 +78,8 @@ export const executeTradeRequest = async ({
   agentAddress: `0x${string}`;
   api: AgentApi;
   info: Info;
+  /** reads through the API alone, for a check too short to try Hyperliquid first */
+  relayInfo?: Info;
   exchange: Exchange;
   budgetMs?: number;
   preSignBudgetMs?: number;
@@ -109,7 +113,7 @@ export const executeTradeRequest = async ({
       claimed,
       asked,
       agentAddress,
-      info,
+      info: checkBudgetMs < DIRECT_READS_MIN_CHECK_MS ? relayInfo : info,
       signal,
     }),
   ).then(

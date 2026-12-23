@@ -10,10 +10,15 @@ a code: one their hosted connection hands the agent
 agent's own key, signs every call to Dreamcash's API with it, and carries out
 trade requests with that key after checking each plan against what the
 agent's own call asked for (`src/agentSafety.ts`). Pre-sign Hyperliquid `/info`
-reads (deduplicated and parallelized into at most two round trips) and
-locally-signed L1 `/exchange` actions go through the Dreamcash API's
-`/api/ai-connections/agent/trade-requests/:id/info` and `/send` relay routes
-(`src/agentRelayTransport.ts`) under a bounded tool-call time budget that
+reads (deduplicated and parallelized into at most two round trips) go to
+Hyperliquid itself first, sharing one 2.5 s deadline per request; after a
+failed or late direct read, the request's other direct reads are aborted and
+its reads go through the Dreamcash API's
+`/api/ai-connections/agent/trade-requests/:id/info` relay, which the check
+then trusts, and the process reads only through the relay for 5 minutes. A
+check with under 6 s left reads only through the relay. No relayed answer is
+kept beyond its check. Locally-signed L1 `/exchange` actions always go through its `/send`
+relay route (`src/agentRelayTransport.ts`) under a bounded tool-call time budget that
 reports `not-sent` if time runs out before signing; the private key never leaves
 the agent's machine.
 
@@ -71,5 +76,6 @@ a line saying they are kept in two places.
 
 The API checks what these files describe: the signed-request format, the
 shape of a plan, which calls a key may sign. A change only one side gets
-can make the key refuse every trade, or sign a plan it shouldn't. Keep
-`version` the same in both `package.json` files.
+can make the key refuse every trade, or sign a plan it shouldn't. Only this
+repository's `version` is raised, in the release PR; the monorepo's copy is
+not kept in step.

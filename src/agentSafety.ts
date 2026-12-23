@@ -836,23 +836,20 @@ const checkMarket = async (
   }
 };
 
-// An API key trades for the account that approved it; HL says which
-const accountOfKey = new Map<string, Address>();
+// An API key trades for the account that approved it; HL says which. Read
+// for every check, alongside its other reads: an answer may have come
+// through the relay, so none is kept.
 const accountTradedBy = async (
   info: Pick<InfoClient, "userRole">,
   key: Address,
 ): Promise<Address> => {
-  const known = accountOfKey.get(key.toLowerCase());
-  if (known) return known;
   const role = await info.userRole({ user: key });
   if (role.role !== "agent") {
     return refuse(
       "Hyperliquid doesn't list your key as approved by an account",
     );
   }
-  const account = role.data.user.toLowerCase() as Address;
-  accountOfKey.set(key.toLowerCase(), account);
-  return account;
+  return role.data.user.toLowerCase() as Address;
 };
 
 // Fields the server fills when a call leaves them out. Whatever it picks is
