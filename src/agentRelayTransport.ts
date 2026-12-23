@@ -175,11 +175,8 @@ const directFirstReads = (
   };
 };
 
-/**
- * Info and Exchange clients for one claimed trade request. Exchange calls and
- * `relayInfo` go through Dreamcash's API; `info` reads Hyperliquid itself
- * first when `directReads` is given.
- */
+// Exchange calls and `relayInfo` go through Dreamcash's API; `info` reads
+// Hyperliquid itself first when `directReads` is given.
 export const createAgentRelayClients = (
   api: Pick<AgentApi, "hlInfo" | "hlSend">,
   tradeRequestId: string,
