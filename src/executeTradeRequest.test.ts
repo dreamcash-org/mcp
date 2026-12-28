@@ -317,6 +317,20 @@ describe("executeTradeRequest", () => {
     expect(api.sent).not.toHaveBeenCalled();
     expect(api.notSent).not.toHaveBeenCalled();
   });
+
+  test("reports nothing when Hyperliquid refused the nonce: an earlier copy may have landed", async () => {
+    const api = fakeApi(["PENDING", "CLAIMED", "EXECUTED"]);
+    const { exchange, outcome } = run(api, async () => {
+      throw new ApiRequestError({
+        status: "err",
+        response: "Invalid nonce: duplicate nonce 1700000000000",
+      });
+    });
+    expect((await outcome).request.status).toBe("EXECUTED");
+    expect(exchange.cancel).toHaveBeenCalledTimes(1);
+    expect(api.sent).not.toHaveBeenCalled();
+    expect(api.notSent).not.toHaveBeenCalled();
+  });
 });
 
 describe("checkAgentPlan", () => {

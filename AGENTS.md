@@ -70,7 +70,7 @@ a line saying they are kept in two places.
 | `src/shared/planTypes.ts` | `packages/hyperliquid-orders/src/planTypes.ts` (the API's planner builds these plans) |
 | `src/shared/coinId.ts` | `packages/hyperliquid-orders/src/hip4/coinId.ts` |
 | `src/shared/orderOutcome.ts` | `packages/hyperliquid/src/utils/orderOutcome.ts` |
-| `src/shared/aiAgent.ts`, `assetIndex.ts` | `packages/constants/src/hyperliquid/` |
+| `src/shared/aiAgent.ts`, `assetIndex.ts`, `nonceRefusal.ts` | `packages/constants/src/hyperliquid/` |
 | `src/shared/appStores.ts`, `vault.ts` | `packages/constants/src/` |
 | `src/shared/types.ts` | `Cloid` in `packages/hyperliquid/src/types.ts` |
 
