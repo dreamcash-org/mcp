@@ -333,6 +333,112 @@ describe("executeTradeRequest", () => {
   });
 });
 
+// what the API fills in for fields a call leaves out
+const serverFilled = (params: Record<string, unknown>) => {
+  const filled = { ...params };
+  for (const [key, value] of Object.entries({
+    orderType: "market",
+    reduceOnly: false,
+    slippagePct: 1,
+    percent: 100,
+    // the wallet's current mode, as the server reads it
+    marginMode: "cross",
+  })) {
+    if (key in filled && filled[key] === undefined) filled[key] = value;
+  }
+  return filled;
+};
+
+describe("a market order whose repeated send was refused", () => {
+  const asked = askedRequest("request_order", {
+    market: "BTC",
+    side: "long",
+    size_usd: 1000,
+    stop_loss_price: 95000,
+  }) as AskedRequest;
+  const entry = orderStep([limit(0, true, "101000", "0.01")], "BTC");
+  const stopLoss = step({
+    method: "order",
+    params: {
+      orders: [trigger(false, "95000", "sl")],
+      grouping: "positionTpsl",
+    },
+    role: "follow_up",
+    purpose: "set the stop-loss",
+    onlyIfMainFilled: true,
+  });
+  const removeOldLeg = step({
+    method: "cancel",
+    params: { cancels: [{ a: 0, o: 5 }] },
+    role: "follow_up",
+    purpose: "remove the position's previous stop-loss",
+    onlyIfMainFilled: true,
+  });
+  const outcomeOf = async (
+    status: AgentTradeRequest["status"],
+    result: AgentTradeRequest["result"] = null,
+    steps = [entry, stopLoss, removeOldLeg],
+  ) => {
+    const claimed = {
+      kind: asked.kind,
+      params: serverFilled(asked.params),
+    } as Partial<AgentTradeRequest>;
+    const api = {
+      ...fakeApi([], { steps }, claimed),
+      get: mock(async () => ({ ...pending, ...claimed, status, result })),
+    };
+    api.get.mockImplementationOnce(async () => ({
+      ...pending,
+      ...claimed,
+      status: "PENDING",
+      result: null,
+    }));
+    const order = mock(async () => {
+      throw new HttpRequestError({
+        response: new Response("Sign the call with your key", { status: 401 }),
+      });
+    });
+    const answer = await executeTradeRequest({
+      id: ID,
+      asked,
+      agentAddress: KEY,
+      api: api as never,
+      info: info as never,
+      exchange: { order } as never,
+      sleep: async () => undefined,
+    });
+    expect(answer.refused).toBeUndefined();
+    expect(order).toHaveBeenCalledTimes(1);
+    expect(api.notSent).toHaveBeenCalledTimes(1);
+    return answer;
+  };
+  const filled = {
+    orderId: 7,
+    executedSize: 0.001,
+    averagePrice: 100_000,
+    detail: "filled",
+  };
+
+  test("says the position is open without its stop-loss once the order shows filled", async () => {
+    expect((await outcomeOf("EXECUTED", filled)).followUpProblem).toBe(
+      "didn't set the stop-loss: your Dreamcash MCP never sent that step. The order went through, so the position is open without it: set it with request_set_tp_sl, or tell the user.",
+    );
+  });
+
+  test("says the stop-loss was never sent while the order's outcome isn't known", async () => {
+    expect((await outcomeOf("UNKNOWN")).followUpProblem).toContain(
+      "never sent that step. If the order fills, the position is open without it",
+    );
+  });
+
+  test("says nothing of the legs when the order never went out, or asked for none", async () => {
+    expect((await outcomeOf("FAILED")).followUpProblem).toBeUndefined();
+    expect(
+      (await outcomeOf("EXECUTED", filled, [entry])).followUpProblem,
+    ).toBeUndefined();
+  });
+});
+
 describe("checkAgentPlan", () => {
   const check = (steps: PlanStep[]) => checkAgentPlan({ steps }, info as never);
 
@@ -480,22 +586,6 @@ describe("checkAgentPlan", () => {
 });
 
 describe("checkAgentRequest", () => {
-  // what the API fills in for fields a call leaves out
-  const serverFilled = (params: Record<string, unknown>) => {
-    const filled = { ...params };
-    for (const [key, value] of Object.entries({
-      orderType: "market",
-      reduceOnly: false,
-      slippagePct: 1,
-      percent: 100,
-      // the wallet's current mode, as the server reads it
-      marginMode: "cross",
-    })) {
-      if (key in filled && filled[key] === undefined) filled[key] = value;
-    }
-    return filled;
-  };
-
   // Dreamcash recorded what the call asked unless `recorded` says otherwise
   const check = (
     tool: string,
