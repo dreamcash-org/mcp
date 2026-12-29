@@ -51,9 +51,9 @@ export type PlanExecution =
 // Why an action provably did nothing: HL answered and refused it, or it was
 // never signed. Undefined when it may have gone through.
 const refusalOf = (error: unknown): string | undefined => {
-  if (error instanceof ApiRequestError) return error.message;
+  if (isExchangeAnswerLost(error)) return undefined;
   if (error instanceof AbstractWalletError) return "the wallet didn't sign";
-  if (error instanceof HttpRequestError && !isExchangeAnswerLost(error)) {
+  if (error instanceof ApiRequestError || error instanceof HttpRequestError) {
     return error.message;
   }
   return undefined;

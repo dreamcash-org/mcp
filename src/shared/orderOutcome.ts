@@ -1,4 +1,5 @@
 // Kept in two places, the Dreamcash monorepo and dreamcash-org/mcp, the same apart from import paths: change both (their AGENTS.md maps the copies).
+import { isNonceRefusal } from "./constants";
 import {
   ApiRequestError,
   HttpRequestError,
@@ -40,16 +41,17 @@ const isUnreadableSuccess = (response: Response) =>
  * A request HL may have acted on without its answer reaching us: the fetch
  * threw (timeout, abort, a lost native settle, a dropped connection), a
  * gateway answered 5xx, 408 or 499, which can come after it forwarded the
- * request, or a 2xx came back that isn't HL's JSON. HL's own refusals arrive
- * as an answer and aren't this
+ * request, a 2xx came back that isn't HL's JSON, or HL refused the nonce.
+ * HL's other refusals arrive as an answer and aren't this
  */
 export const isExchangeAnswerLost = (error: unknown): boolean =>
-  error instanceof HttpRequestError &&
-  (error.response === undefined ||
-    isUnreadableSuccess(error.response) ||
-    error.response.status >= 500 ||
-    error.response.status === 408 ||
-    error.response.status === 499);
+  (error instanceof ApiRequestError && isNonceRefusal(error.message)) ||
+  (error instanceof HttpRequestError &&
+    (error.response === undefined ||
+      isUnreadableSuccess(error.response) ||
+      error.response.status >= 500 ||
+      error.response.status === 408 ||
+      error.response.status === 499));
 
 /** Sent, answer lost, and HL didn't show the outcome before the poll gave up */
 export class OrderOutcomeUnconfirmedError extends Error {

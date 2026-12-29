@@ -53,6 +53,30 @@ const runWithinBudget = async <T>(
 };
 
 /**
+ * What to say of the legs a market entry's plan sets once it filled, when the
+ * run stopped at the entry and the entry went through anyway (a repeated send
+ * refused for a reason that says nothing of the first)
+ */
+const unsentLegsProblem = (
+  plan: AgentTradeRequest["plan"],
+  { status, result }: AgentTradeRequest,
+): string | undefined => {
+  if (status !== "EXECUTED" && status !== "CLAIMED" && status !== "UNKNOWN") {
+    return undefined;
+  }
+  const unsent = (plan?.steps ?? []).filter(
+    (step) => step.role === "follow_up" && step.method === "order",
+  );
+  if (unsent.length === 0) return undefined;
+  const missing = `didn't ${unsent.map((step) => step.purpose).join(" or ")}: your Dreamcash MCP never sent that step.`;
+  const isOpen =
+    (result?.executedSize ?? 0) > 0
+      ? "The order went through, so the position is open without it"
+      : "If the order fills, the position is open without it";
+  return `${missing} ${isOpen}: set it with request_set_tp_sl, or tell the user.`;
+};
+
+/**
  * Carries out the trade request the agent's own call made, with its key:
  * claims it (the API builds the plan from prices now, within the user's
  * limits, and lets one claim through), checks the request and plan are what
@@ -167,5 +191,11 @@ export const executeTradeRequest = async ({
     if (!read) break;
     current = read;
   }
-  return { request: current, followUpProblem };
+  return {
+    request: current,
+    followUpProblem:
+      execution.kind === "notSent"
+        ? unsentLegsProblem(claimed.plan, current)
+        : followUpProblem,
+  };
 };
